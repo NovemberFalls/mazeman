@@ -8,7 +8,7 @@ test('rule IDs are ordered correctly', () => {
   strictEqual(HEIGHT, 31);
   const res = checkMaze(MAZE);
   const ids = Object.keys(res);
-  strictEqual(ids.length, 8);
+  strictEqual(ids.length, 9);
   strictEqual(ids[0], 'size');
   strictEqual(ids[1], 'symmetric');
   strictEqual(ids[2], 'connected');
@@ -17,9 +17,10 @@ test('rule IDs are ordered correctly', () => {
   strictEqual(ids[5], 'ghostHouse');
   strictEqual(ids[6], 'powerPellets');
   strictEqual(ids[7], 'pelletCount');
+  strictEqual(ids[8], 'noOpenBlocks');
 });
 
-test('valid maze passes all 8 rules', () => {
+test('valid maze passes all 9 rules', () => {
   const res = checkMaze(MAZE);
   strictEqual(res.size, true);
   strictEqual(res.symmetric, true);
@@ -29,6 +30,7 @@ test('valid maze passes all 8 rules', () => {
   strictEqual(res.ghostHouse, true);
   strictEqual(res.powerPellets, true);
   strictEqual(res.pelletCount, true);
+  strictEqual(res.noOpenBlocks, true);
 });
 
 test('size rule: wrong WIDTH fails', () => {
@@ -130,6 +132,19 @@ test('pelletCount rule: too many pellets fails', () => {
   }
   bad.grid = g.map(r => r.join(''));
   strictEqual(checkMaze(bad).pelletCount, false);
+});
+
+test('noOpenBlocks rule: opens a 2×2 walkable block and must fail', () => {
+  const bad = { ...MAZE };
+  const g = [...bad.grid.map(r => [...r])];
+  // Open a 2×2 walkable block: change two walls to '.' that create one
+  // Row 5 col 5 and row 6 col 5 were '#', row 5 col 4 is '.' and row 6 col 4 is '.'
+  g[5] = g[5].slice();
+  g[6] = g[6].slice();
+  g[5][5] = '.';
+  g[6][5] = '.';
+  bad.grid = g.map(r => r.join(''));
+  strictEqual(checkMaze(bad).noOpenBlocks, false);
 });
 
 test('walkableNeighbours: wrap on the tunnel row only', () => {

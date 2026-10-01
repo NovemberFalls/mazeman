@@ -332,6 +332,29 @@ function chkPelletCount(maze) {
   }
 }
 
+/** Check: noOpenBlocks – no 2x2 block of walkable tiles anywhere */
+function chkNoOpenBlocks(maze) {
+  try {
+    const grid = maze.grid;
+    if (!grid) return false;
+    for (let y = 0; y < HEIGHT - 1; y++) {
+      for (let x = 0; x < WIDTH - 1; x++) {
+        if (
+          isWalkable(grid[y][x]) &&
+          isWalkable(grid[y][x + 1]) &&
+          isWalkable(grid[y + 1][x]) &&
+          isWalkable(grid[y + 1][x + 1])
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** RULES array in the required order */
 export const RULES = [
   { id: 'size',       description: 'Grid is 31x28 using only legal tile characters',       check: chkSize },
@@ -342,6 +365,7 @@ export const RULES = [
   { id: 'ghostHouse', description: 'Valid ghost house rectangle with door',                 check: chkGhostHouse },
   { id: 'powerPellets',description: 'Exactly four power pellets in corner quadrants',        check: chkPowerPellets },
   { id: 'pelletCount', description: 'Dot pellet count between 220 and 260 inclusive',        check: chkPelletCount },
+  { id: 'noOpenBlocks',description: 'No 2×2 block of walkable tiles (corridors one tile wide)', check: chkNoOpenBlocks },
 ];
 
 /** Run all rule checkers; return { [ruleId]: boolean } */
