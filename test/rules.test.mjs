@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strictEqual } from 'node:assert/strict';
-import { WIDTH, HEIGHT, checkMaze } from '../src/rules.mjs';
+import { WIDTH, HEIGHT, checkMaze, walkableNeighbours } from '../src/rules.mjs';
 import { MAZE } from './fixtures/valid-maze.mjs';
 
 test('rule IDs are ordered correctly', () => {
@@ -130,4 +130,19 @@ test('pelletCount rule: too many pellets fails', () => {
   }
   bad.grid = g.map(r => r.join(''));
   strictEqual(checkMaze(bad).pelletCount, false);
+});
+
+test('walkableNeighbours: wrap on the tunnel row only', () => {
+  const tRow = MAZE.tunnelRow;
+  const left = walkableNeighbours(MAZE, 0, tRow);
+  const right = walkableNeighbours(MAZE, 27, tRow);
+  const has = (arr, x, y) => arr.some(n => n.x === x && n.y === y);
+  // the left edge wraps to the right edge on the tunnel row, and vice versa
+  strictEqual(has(left, 27, tRow), true);
+  strictEqual(has(right, 0, tRow), true);
+  // ordinary 4-directional neighbours are still returned
+  strictEqual(has(left, 1, tRow), true);
+  strictEqual(has(right, 26, tRow), true);
+  // no horizontal wrap off the tunnel row
+  strictEqual(has(walkableNeighbours(MAZE, 1, tRow + 1), 27, tRow + 1), false);
 });
