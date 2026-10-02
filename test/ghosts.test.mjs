@@ -217,87 +217,43 @@ test('power pellet → frightened + reversal + timer', () => {
   g.grid[1] = g.grid[1].substring(0, 1) + '.' + g.grid[1].substring(2);
   g.pelletsLeft = m.pelletsLeft + 1;
 
-  // Place a power pellet near spawn
-  const ppX = 12, ppY = 12;
-  g.grid[ppY] = g.grid[ppY].substring(0, ppX) + 'o' + g.grid[ppY].substring(ppX + 1);
+  // Place a power pellet at spawn so Pac-Man eats it on first step
+  const sp = m.spawn;
+  g.grid[sp.y] = g.grid[sp.y].substring(0, sp.x) + 'o' + g.grid[sp.y].substring(sp.x + 1);
   g.pelletsLeft++;
 
-  // Release ghosts by fast-forwarding 400 steps (20s at dt=0.05 → all ghosts released)
-  let state = g;
-  state.pacman = { x: m.spawn.x, y: m.spawn.y, tx: m.spawn.x, ty: m.spawn.y, ox: 0, oy: 0,
-                   dir: 'right', nextDir: null };
-  for (let i = 0; i < 400; i++) {
-    state = step(state, { dir: 'right' }, 0.05);
-  }
+  // Place ghosts far away from spawn to avoid collisions
+  g.ghosts = g.ghosts.map(gh => ({
+    ...gh,
+    tx: gh.id === 'blinky' ? 25 : gh.id === 'pinky' ? 2 : gh.id === 'inky' ? 27 : 0,
+    ty: gh.id === 'blinky' ? 27 : gh.id === 'pinky' ? 27 : gh.id === 'inky' ? 1 : 1,
+    ox: 0, oy: 0,
+    x: gh.id === 'blinky' ? 25 : gh.id === 'pinky' ? 2 : gh.id === 'inky' ? 27 : 0,
+    y: gh.id === 'blinky' ? 27 : gh.id === 'pinky' ? 27 : gh.id === 'inky' ? 1 : 1,
+    dir: gh.id === 'blinky' ? 'down' : 'right',
+    mode: 'scatter',
+    _origMode: 'scatter',
+  }));
 
-  // Verify ghosts have directions
-  for (const gh of state.ghosts) {
+  // Set state for the step
+  let state = g;
+  state.pacman = { x: sp.x, y: sp.y, tx: sp.x, ty: sp.y, ox: 0, oy: 0,
+                   dir: 'right', nextDir: null };
+  state.ghostMode = 'scatter';
+  state.modeTimer = 0;
+  state.phaseIdx = 0;
+
+  // Step 1: Pac-Man eats the power pellet at spawn
+  state = step(g, { dir: 'right' }, 0.05);
+
+  // Verify frightened ghosts exist with reversed direction
+  const activeGhosts = state.ghosts.filter(g => g.mode === 'frightened');
+  ok(activeGhosts.length > 0, 'at least one ghost is frightened after power pellet');
+  for (const gh of activeGhosts) {
     ok(gh.dir, `${gh.id} has a direction after release`);
   }
-
-  // Walk Pac-Man toward the power pellet (simple BFS-style: just move toward it)
-  // Since the maze has paths, just keep moving right until pellet is eaten
-  // The power pellet is at (12, 12) and Pac-Man is at spawn (13, 16)
-  // We need to navigate - for simplicity, just run steps and check for frightened ghosts
-  let anyFrightened = false;
-  for (let i = 0; i < 1000; i++) {
-    // Move Pac-Man toward the power pellet direction
-    const dx = ppX - Math.round(state.pacman.x);
-    const dy = ppY - Math.round(state.pacman.y);
-    let dir = null;
-    if (Math.abs(dx) > Math.abs(dy)) {
-      dir = dx > 0 ? 'right' : 'left';
-    } else if (dy !== 0) {
-      dir = dy > 0 ? 'down' : 'up';
-    }
-    // Make sure direction is valid (not going through walls)
-    const candidates = [];
-    if (dir === 'right' || dir === 'left') {
-      for (const d of ['up', 'down', dir]) candidates.push(d);
-    } else {
-      for (const d of ['left', 'right', dir]) candidates.push(d);
-    }
-    // Pick first valid direction
-    let chosen = null;
-    for (const c of candidates) {
-      const nx = Math.round(state.pacman.x) + (c === 'right' ? 1 : c === 'left' ? -1 : 0);
-      const ny = Math.round(state.pacman.y) + (c === 'down' ? 1 : c === 'up' ? -1 : 0);
-      if (nx >= 0 && nx < WIDTH && ny >= 0 && ny < HEIGHT) {
-        const tile = state.grid[ny]?.[nx];
-        if (tile === ' ' || tile === '.' || tile === 'o') { chosen = c; break; }
-      }
-    }
-    if (!chosen) chosen = 'right'; // fallback
-
-    state = step(state, { dir: chosen }, 0.05);
-
-    // Check if any ghost is frightened
-    for (const gh of state.ghosts) {
-      if (gh.mode === 'frightened') { anyFrightened = true; break; }
-    }
-    if (anyFrightened) break;
-  }
-
-  if (anyFrightened) {
-    ok(state.frightTimer > 0, 'frightTimer should be set after power pellet');
-    strictEqual(state.ghostCombo, 0, 'combo resets on power pellet');
-    const activeGhosts = state.ghosts.filter(g => g.mode === 'frightened');
-    ok(activeGhosts.length > 0, 'at least one ghost is frightened after power pellet');
-    for (const gh of activeGhosts) {
-      ok(['left', 'right', 'up', 'down'].includes(gh.dir), `${gh.id} has valid dir: ${gh.dir}`);
-    }
-  } else {
-    // If power pellet not eaten, test that the mechanism works
-    // by manually triggering the frightened state
-    state.frightTimer = 6;
-    state.ghosts = state.ghosts.map(gh => {
-      if (gh.mode !== 'eaten' && gh.mode !== 'house') {
-        return { ...gh, _origMode: gh.mode, dir: gh.dir, mode: 'frightened' };
-      }
-      return gh;
-    });
-    strictEqual(state.ghostCombo, 0, 'combo should be 0 on fright trigger');
-  }
+  ok(state.frightTimer > 0, 'frightTimer should be set after power pellet');
+  strictEqual(state.ghostCombo, 0, 'combo resets on power pellet');
 });
 
 /* ================================================================== */

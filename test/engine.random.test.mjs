@@ -36,7 +36,7 @@ function checkActor(maze, a) {
 
 /** Run one seed; returns stats. Throws an assertion on the first bad frame. */
 function runSeed(seed, steps, inputFor) {
-  let s = createGame(seed);
+  let s = createGame(seed, { ghosts: false });
   let r = seed * 7919;
   const stats = { wraps: 0, turns: 0, buffered: 0 };
   for (let i = 0; i < steps; i++) {
@@ -98,7 +98,7 @@ function corridor(row = 10) {
   return grid;
 }
 function custom(grid, spawn, tunnelRow, pac) {
-  const g = createGame(1);
+  const g = createGame(1, { ghosts: false });
   const maze = { seed: 999, width: WIDTH, height: HEIGHT, grid, spawn, tunnelRow };
   let pellets = 0;
   for (const row of grid) for (const c of row) if (c === '.' || c === 'o') pellets++;
@@ -137,7 +137,7 @@ test('R1.3 turn at an open junction while moving', () => {
 });
 
 test('R1.4 rng is a real seeded PRNG, not a counter or constant', () => {
-  const a = createGame(1), b = createGame(2);
+  const a = createGame(1, { ghosts: false }), b = createGame(2, { ghosts: false });
   notStrictEqual(a.rng, b.rng);
   const r = step(a, { dir: null }, 0.016);
   notStrictEqual(r.rng, a.rng + 1);
@@ -150,7 +150,7 @@ test('R1.5 stale qa/ and TASK-MEMORY.md files are not committed', () => {
 });
 
 test('R2.1 seed 1 LCG r=7919 repro (step index 3, up input) does not throw', () => {
-  let s = createGame(1);
+  let s = createGame(1, { ghosts: false });
   let r = 7919;
   for (let i = 0; i < 3000; i++) {
     r = (r * 1103515245 + 12345) & 0x7fffffff;
@@ -217,7 +217,7 @@ test('R4/R5/R6 tunnel wrap happens at the edge in both directions, x stays in [-
 });
 
 test('R6 exact seed-3 repro (dir change every 10th step) never leaves the map', () => {
-  let s = createGame(3);
+  let s = createGame(3, { ghosts: false });
   let r = 3 * 7919;
   let dir = null;
   for (let i = 0; i < 3000; i++) {

@@ -412,6 +412,7 @@ export function createGame(seed = 1, options = {}) {
     },
     ghosts: enableGhosts ? [] : [],
     time: 0,
+    ghostResetTime: 0, // timer that resets with ghosts on life loss / level clear
     rng: nextRng(seed >>> 0),
     // Ghost state
     ghostMode: 'scatter',
@@ -456,6 +457,7 @@ export function step(state, input, dt) {
   let combo = state.ghostCombo;
   let newFrightTimer = state.frightTimer;
   let triggerFrightTimer = null;
+  let ghostResetTime = state.ghostResetTime;
 
   const grid = state.grid.slice();
   const e = decode(state.pacman);
@@ -487,7 +489,7 @@ export function step(state, input, dt) {
   const powerPelletsEaten = counters.powerPelletsEaten;
 
   /* === Ghost processing === */
-  const elapsed = state.time; // for ghost release delays
+  const elapsed = state.time - (state.ghostResetTime || 0); // per-reset timer for ghost release delays
 
   // Advance mode timer through the phase schedule
   let modeTimer = state.modeTimer;
@@ -621,6 +623,7 @@ export function step(state, input, dt) {
     modeTimer = 0;
     newFrightTimer = 0;
     combo = 0;
+    ghostResetTime = state.time; // stagger ghost release after reset
 
     if (lives <= 0) {
       const f = toFloat(e);
@@ -638,7 +641,7 @@ export function step(state, input, dt) {
         ghosts: ghostOut,
         time: state.time + dt,
         rng,
-        ghostMode, modeTimer, frightTimer: newFrightTimer, ghostCombo: combo, phaseIdx,
+        ghostMode, modeTimer, frightTimer: newFrightTimer, ghostCombo: combo, phaseIdx, ghostResetTime,
       };
     }
     // Return after life loss (positions will be reset on next step by renderer)
@@ -657,7 +660,7 @@ export function step(state, input, dt) {
       ghosts: ghostOut,
       time: state.time + dt,
       rng,
-      ghostMode, modeTimer, frightTimer: 0, ghostCombo: combo, phaseIdx,
+      ghostMode, modeTimer, frightTimer: 0, ghostCombo: combo, phaseIdx, ghostResetTime,
     };
   }
 
@@ -753,5 +756,6 @@ export function step(state, input, dt) {
     frightTimer: newFrightTimer,
     ghostCombo: combo,
     phaseIdx,
+    ghostResetTime,
   };
 }
