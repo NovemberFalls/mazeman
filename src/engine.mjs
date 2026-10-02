@@ -640,7 +640,9 @@ export function step(state, input, dt) {
       delete g._origMode;
     }
 
-    // Reset timers (keep current phase - don't reset ghostMode to scatter)
+    // Reset phase schedule to start on life loss (classic Pac-Man)
+    ghostMode = 'scatter';
+    phaseIdx = 0;
     modeTimer = 0;
     newFrightTimer = 0;
     combo = 0;
@@ -688,10 +690,11 @@ export function step(state, input, dt) {
   /* === Frightened timer and phase handling === */
   newFrightTimer = triggerFrightTimer !== null ? triggerFrightTimer : newFrightTimer;
 
-  // If we switched phase, reverse all non-frightened, non-house, non-eaten ghosts
+  // If we switched phase, update each ghost's mode and reverse direction
   if (phaseSwitched) {
     for (const g of gh) {
       if (g.mode !== 'frightened' && g.mode !== 'house' && g.mode !== 'eaten') {
+        g.mode = ghostMode;
         if (g.dir) g.dir = REVERSE[g.dir];
       }
     }

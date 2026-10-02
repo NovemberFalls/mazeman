@@ -206,6 +206,43 @@ test('phase schedule — scatter(7s) → chase(20s) → scatter(7s) → chase(20
 });
 
 /* ================================================================== */
+/*  4b. Phase switch also updates ghost mode + ghostTarget             */
+/* ================================================================== */
+test('phase switch updates ghost mode and ghostTarget on 7→chase', () => {
+  const m = generateMaze(1);
+  const g = createGame(1);
+  let state = g;
+  state.maze = m;
+  state.grid = m.grid.slice();
+
+  // Move Pac-Man far away from ghost house to avoid collisions during phase test
+  state.pacman = { x: 27, y: 16, tx: 27, ty: 16, ox: 0, oy: 0, dir: 'right', nextDir: null };
+  // Add extra pellet far away so level clear doesn't trigger
+  state.grid[1] = state.grid[1].substring(0, 1) + '.' + state.grid[1].substring(2);
+  state.pelletsLeft = m.pelletsLeft + 1;
+
+  // Fast-forward through scatter phase (7 seconds)
+  for (let t = 0; t < 7; t++) {
+    state = step(state, { dir: null }, 1);
+  }
+
+  // Now in chase phase (phaseIdx=1, ghostMode='chase')
+  strictEqual(state.ghostMode, 'chase');
+  strictEqual(state.phaseIdx, 1);
+
+  // Blinky (releaseDelay 0) should have been released and its mode should be 'chase'
+  const blinky = state.ghosts.find(g => g.id === 'blinky');
+  strictEqual(blinky.mode, 'chase', 'blinky.mode should be chase after phase switch');
+
+  // ghostTarget for blinky in chase phase = Pac-Man's tile
+  const pTx = Math.round(state.pacman.x);
+  const pTy = Math.round(state.pacman.y);
+  const target = ghostTarget(state, 'blinky');
+  strictEqual(target.x, pTx);
+  strictEqual(target.y, pTy);
+});
+
+/* ================================================================== */
 /*  5.  Frightened mode — real scenario via power pellet               */
 /* ================================================================== */
 test('power pellet → frightened + reversal + timer', () => {
