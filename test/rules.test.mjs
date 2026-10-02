@@ -43,108 +43,104 @@ test('size rule: wrong HEIGHT fails', () => {
   strictEqual(checkMaze(bad).size, false);
 });
 
-test('symmetric rule: flip one row fails', () => {
-  const bad = { ...MAZE };
-  const g = [...bad.grid];
-  g[1] = '#.....................####';
-  bad.grid = g;
-  strictEqual(checkMaze(bad).symmetric, false);
+const W = 28, H = 31;
+const isW = (c) => c === '.' || c === 'o' || c === ' ';
+const cells = () => MAZE.grid.map((r) => [...r]);
+const withGrid = (g) => ({ ...MAZE, grid: g.map((r) => r.join('')) });
+
+test('symmetric rule: flip one tile fails', () => {
+  const g = cells();
+  g[1][1] = g[1][1] === '#' ? 'G' : '#';
+  strictEqual(checkMaze(withGrid(g)).symmetric, false);
 });
 
-test('connected rule: block all bridge tiles disconnects maze', () => {
-  const bad = { ...MAZE };
-  const g = [...bad.grid.map(r => [...r])];
-  // Bridge rows 12-13 are the only path from upper to lower section
-  // Change all walkable tiles on both bridge rows to '#'
-  for (const r of [12, 13]) {
-    g[r] = g[r].slice();
-    for (let x = 1; x < 27; x++) {
-      const ch = g[r][x];
-      if (ch === '.' || ch === ' ') g[r][x] = '#';
+test('connected rule: walling in the spawn disconnects maze', () => {
+  const g = cells();
+  const { x, y } = MAZE.spawn;
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (isW(g[y + dy][x + dx])) g[y + dy][x + dx] = '#';
+  }
+  strictEqual(checkMaze(withGrid(g)).connected, false);
+});
+
+test('noDeadEnds rule: walling a corridor tile creates a dead end', () => {
+  // Find a horizontal corridor tile whose left neighbour is a plain corridor tile (2 neighbours).
+  let done = false;
+  const g = cells();
+  for (let y = 1; y < H - 1 && !done; y++) {
+    for (let x = 2; x < W - 2 && !done; x++) {
+      if (g[y][x] === '.' && g[y][x - 1] === '.' && g[y][x - 2] === '.' &&
+          !isW(g[y - 1][x - 1]) && !isW(g[y + 1][x - 1])) {
+        g[y][x] = '#';
+        done = true;
+      }
     }
   }
-  bad.grid = g.map(r => r.join(''));
-  strictEqual(checkMaze(bad).connected, false);
-});
-
-test('noDeadEnds rule: remove a walkable tile creating dead end fails', () => {
-  const bad = { ...MAZE };
-  const g = [...bad.grid.map(r => [...r])];
-  // Remove the wall dot at (1, 2) — it only connects to corridor above and bridge below
-  // Actually, let's make a dead end by filling a neighbor of a walkable tile
-  // Remove walkable at (13, 12) — the bridge center dot
-  g[12] = g[12].slice();
-  g[12][13] = '#';
-  bad.grid = g.map(r => r.join(''));
-  strictEqual(checkMaze(bad).noDeadEnds, false);
+  strictEqual(done, true);
+  strictEqual(checkMaze(withGrid(g)).noDeadEnds, false);
 });
 
 test('oneTunnel rule: add tunnel on extra row fails', () => {
-  const bad = { ...MAZE };
-  const g = [...bad.grid];
-  // Make row 5 a tunnel too (col 0 and 27 are already walkable in corridor)
-  // Replace border on row 5
-  bad.grid = [...g];
-  // Add tunnel row by modifying row 13 (bridge row) to have walkable cols
-  // Row 13 is '#        ####..####        #'
-  // Change it to have col 0 and 27 walkable — but col 0 is already '#'
-  // Let's make row 5 (corridor) have no border: set col 0 and 27 to '.'
-  const g5 = [...bad.grid[5]];
-  g5[0] = '.';
-  g5[27] = '.';
-  bad.grid = [...g];
-  bad.grid[5] = g5.join('');
-  strictEqual(checkMaze(bad).oneTunnel, false);
+  const g = cells();
+  const r = MAZE.tunnelRow === 1 ? 2 : 1;
+  g[r][0] = '.';
+  g[r][27] = '.';
+  strictEqual(checkMaze(withGrid(g)).oneTunnel, false);
 });
 
 test('ghostHouse rule: shrink G rect fails', () => {
-  const bad = { ...MAZE };
-  const g = [...bad.grid];
-  // Replace one G with #
-  const g15 = [...g[15]];
-  g15[10] = '#';
-  bad.grid = [...g];
-  bad.grid[15] = g15.join('');
-  strictEqual(checkMaze(bad).ghostHouse, false);
+  const g = cells();
+  const y = g.findIndex((r) => r.includes('G'));
+  g[y][g[y].indexOf('G')] = '#';
+  strictEqual(checkMaze(withGrid(g)).ghostHouse, false);
 });
 
 test('powerPellets rule: add extra power pellet fails', () => {
-  const bad = { ...MAZE };
-  const g = [...bad.grid.map(r => [...r])];
-  // Change a dot at (5, 10) to 'o'
-  g[5] = g[5].slice();
-  g[5][10] = 'o';
-  bad.grid = g.map(r => r.join(''));
-  strictEqual(checkMaze(bad).powerPellets, false);
+  const g = cells();
+  const y = g.findIndex((r) => r.includes('.'));
+  g[y][g[y].indexOf('.')] = 'o';
+  strictEqual(checkMaze(withGrid(g)).powerPellets, false);
 });
 
 test('pelletCount rule: too many pellets fails', () => {
-  const bad = { ...MAZE };
-  const g = [...bad.grid.map(r => [...r])];
-  // The maze has 248 dots (limit 260). Add 16 dots on wall rows to exceed 260.
-  // Wall rows have '#' at positions 2-12 and 15-25.
-  // Change positions 3, 5, 7, 9 on 4 wall rows
-  for (const r of [6, 7, 24, 28]) {
-    g[r] = g[r].slice();
-    for (const c of [3, 5, 7, 9]) {
-      g[r][c] = '.';
+  const g = cells();
+  let added = 0;
+  for (let y = 1; y < H - 1 && added < 40; y++) {
+    for (let x = 1; x < W - 1 && added < 40; x++) {
+      if (g[y][x] === '#') { g[y][x] = '.'; added++; }
     }
   }
-  bad.grid = g.map(r => r.join(''));
-  strictEqual(checkMaze(bad).pelletCount, false);
+  strictEqual(checkMaze(withGrid(g)).pelletCount, false);
 });
 
-test('noOpenBlocks rule: opens a 2×2 walkable block and must fail', () => {
-  const bad = { ...MAZE };
-  const g = [...bad.grid.map(r => [...r])];
-  // Open a 2×2 walkable block: change two walls to '.' that create one
-  // Row 5 col 5 and row 6 col 5 were '#', row 5 col 4 is '.' and row 6 col 4 is '.'
-  g[5] = g[5].slice();
-  g[6] = g[6].slice();
-  g[5][5] = '.';
-  g[6][5] = '.';
-  bad.grid = g.map(r => r.join(''));
-  strictEqual(checkMaze(bad).noOpenBlocks, false);
+test('pelletCount rule: too few pellets fails', () => {
+  const g = cells().map((r) => r.map((c) => (c === '.' ? ' ' : c)));
+  strictEqual(checkMaze(withGrid(g)).pelletCount, false);
+});
+
+test('noOpenBlocks rule: opens a 2x2 walkable block and must fail', () => {
+  const g = cells();
+  strictEqual(checkMaze(withGrid(g)).noOpenBlocks, true);
+  // Find a corner where three of a 2x2 window are walkable and open the fourth.
+  let done = false;
+  for (let y = 1; y < H - 2 && !done; y++) {
+    for (let x = 1; x < W - 2 && !done; x++) {
+      const win = [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]];
+      const walls = win.filter(([a, b]) => g[b][a] === '#');
+      if (walls.length === 1 && win.every(([a, b]) => g[b][a] === '#' || isW(g[b][a]))) {
+        const [a, b] = walls[0];
+        g[b][a] = '.';
+        done = true;
+      }
+    }
+  }
+  strictEqual(done, true);
+  strictEqual(checkMaze(withGrid(g)).noOpenBlocks, false);
+});
+
+test('noOpenBlocks rule: malformed input returns false, never throws', () => {
+  strictEqual(checkMaze(null).noOpenBlocks, false);
+  strictEqual(checkMaze({ grid: 5 }).noOpenBlocks, false);
 });
 
 test('walkableNeighbours: wrap on the tunnel row only', () => {

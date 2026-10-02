@@ -1,18 +1,21 @@
 /**
- * Procedural Pac-Man maze generator.
- * Deterministic seeded PRNG (Mulberry32). Browser-safe ES module.
+ * Procedural Pac-Man maze generator. Browser-safe ES module, no dependencies.
  *
- * Approach:
- *   1. Define row types (corridor / wall-block / bridge / ghost-house / tunnel)
- *      with fixed walkable-column sets so adjacent rows never overlap (no 2x2 blocks).
- *   2. Build the left half (cols 0-13), then mirror to create the full 28-wide grid.
- *   3. Place power pellets in the four corner quadrants.
- *   4. Pick spawn below the ghost house on the centre line.
- *   5. Validate with checkMaze; if it fails, retry with a derived sub-seed (capped
- *      to avoid infinite loops). The deterministic retry keeps the generator pure.
+ * Correct by construction:
+ *   - The left half (cols 0..13) lives on a coarse lattice: node columns
+ *     1,4,7,10,13 and node rows 1,4,...,28. Walkable tiles are lattice nodes and
+ *     the straight 1-wide corridors between adjacent nodes, so parallel corridors
+ *     are always separated by walls >= 2 thick (no 2x2 walkable block).
+ *   - Column 13 carries no vertical corridors (13 and its mirror 14 are adjacent),
+ *     only horizontal crossings of the centre line.
+ *   - Start from the full lattice (minus the ghost house) and remove random
+ *     corridors, pruning any dead-end chain the removal leaves, while the left
+ *     half stays connected. Every remaining node then has degree >= 2.
+ *   - Mirror to cols 14..27, place house / door / spawn / tunnel / pellets,
+ *     validate with checkMaze and retry deterministically with a sub-seed.
  */
+import { WIDTH, HEIGHT, checkMaze } from './rules.mjs';
 
-// ── Seeded PRNG (Mulberry32) ───────────────────────────────────────
 export function mulberry32(seed) {
   let s = seed | 0;
   return function () {
@@ -23,371 +26,180 @@ export function mulberry32(seed) {
   };
 }
 
-// ── Constants ──────────────────────────────────────────────────────
-const W = 28, H = 31, TUNNEL_Y = 22;
-const DOOR_Y = 14;            // ghost-house door row
-const G0 = 15, G1 = 19;       // ghost-house rows (15-19, 5×8 block)
-const G_X0 = 10, G_X1 = 17;   // ghost-house interior columns
-const DOORS = [13, 14];       // 2-wide door
-
-// Walkable column sets (symmetric — stored as left-half cols; mirrored later)
-//   CORRIDOR:  4 dots at cols 1,13,14,26  (wide open aisle)
-//   WALL:      8 dots — varies by pattern, e.g. 5,7,9,11,18,20,22,24
-//   BRIDGE:    11 dots spanning the gap to ghost-house entrance
-//   ENTRANCE:  3 dots at 13,14,24         (ghost-house door row)
-//   TUNNEL:    26 dots at 1-26            (full-width corridor)
-
-const CORRIDOR_COLS  = [1, 13, 14, 26];
-
-const WALL_PATTERNS = [
-  [5, 7, 9, 11, 18, 20, 22, 24],
-  [3, 9, 11, 13, 14, 20, 22, 26],
-  [1, 7, 9, 11, 13, 15, 18, 24],
-  [3, 5, 11, 13, 14, 20, 22, 24],
-  [1, 5, 9, 11, 13, 15, 20, 22],
-  [5, 7, 11, 13, 15, 18, 22, 24],
-  [3, 7, 9, 11, 14, 16, 20, 26],
-  [1, 5, 7, 13, 14, 18, 22, 26],
-];
-
-const BRIDGE_COLS = [5, 7, 9, 11, 13, 14, 18, 20, 22, 24, 26];
-const ENTRANCE_COLS = [13, 14, 24];
-
-// ── Helper: build one half (left cols 0..13) from a column-set ─────
-function halfSet(cols, leftW) {
-  return cols.filter(c => c < leftW);
-}
-const leftW = 14;
-const CORRIDOR_L = halfSet(CORRIDOR_COLS, leftW);    // [1,13]
-const WALL_L = WALL_PATTERNS[0].filter(c => c < leftW); // varies
-const BRIDGE_L = halfSet(BRIDGE_COLS, leftW);        // [5,7,9,11,13]
-const ENTRANCE_L = halfSet(ENTRANCE_COLS, leftW);    // [13]
-
-// ── Row-type definitions ───────────────────────────────────────────
-// Upper-area pattern: 10 rows, alternating corridor (C) and wall (W),
-// ending with corridor at row 10 so row 11 can be the bridge.
-//
-//   row 1: W  row 2: C  row 3: W  row 4: C  row 5: W
-//   row 6: C  row 7: W  row 8: C  row 9: W  row 10: C
-//   row 11: bridge-top
-
-const UPPER_PATTERNS = [
-  // [type, patternIdx?] for each of rows 1..10
-  [
-    ['W', 0], ['C'], ['W', 1], ['C'], ['W', 2],
-    ['C'], ['W', 3], ['C'], ['W', 4], ['C'],
-  ],
-  [
-    ['C'], ['W', 0], ['C'], ['W', 1], ['C'],
-    ['W', 2], ['C'], ['W', 3], ['C'], ['W', 4],
-  ],
-  [
-    ['W', 0], ['C'], ['W', 1], ['C'], ['W', 2],
-    ['C'], ['W', 3], ['C'], ['W', 4], ['C'],
-  ],
-];
-
-// Lower-area pattern: 7 rows (23-29), alternating corridor and wall,
-// starting with corridor at 23 (below tunnel) and ending with wall at 29.
-
-const LOWER_PATTERNS = [
-  [
-    ['C'], ['W', 0], ['C'], ['W', 1], ['C'], ['W', 2], ['C'],
-  ],
-  [
-    ['W', 0], ['C'], ['W', 1], ['C'], ['W', 2], ['C'], ['W', 0],
-  ],
-  [
-    ['C'], ['W', 1], ['C'], ['W', 0], ['C'], ['W', 3], ['W', 2],
-  ],
-];
-
-// ── Build grid for one seed ────────────────────────────────────────
-function buildMaze(seed) {
-  const rng = mulberry32(seed);
-
-  // Pick area pattern index for variety
-  const upIdx = rng() * UPPER_PATTERNS.length | 0;
-  const loIdx = rng() * LOWER_PATTERNS.length | 0;
-  const upPat = UPPER_PATTERNS[upIdx];
-  const loPat = LOWER_PATTERNS[loIdx];
-
-  // Initialise grid with walls
-  const g = [];
-  for (let y = 0; y < H; y++) {
-    g[y] = new Array(W).fill('#');
-  }
-
-  // Ghost house interior
-  for (let y = G0; y <= G1; y++)
-    for (let x = G_X0; x <= G_X1; x++)
-      g[y][x] = 'G';
-
-  // Ghost house walls (border around interior)
-  // Door row (row 14): dashes at 13, 14 — walls at G_X0-1..G_X1+1 except doors
-  for (let x = G_X0 - 1; x <= G_X1 + 1; x++) {
-    if (x !== DOORS[0] && x !== DOORS[1]) g[DOOR_Y][x] = '#';
-  }
-  // Sides (rows G0..G1)
-  for (let y = G0; y <= G1; y++) {
-    g[y][G_X0 - 1] = '#';
-    g[y][G_X1 + 1] = '#';
-  }
-  // Bottom (row G1+1 = 20)
-  for (let x = G_X0 - 1; x <= G_X1 + 1; x++)
-    g[G1 + 1][x] = '#';
-
-  // Border row 0
-  g[0][0] = '#'; g[0][W - 1] = '#';
-
-  // ── Upper area (rows 1-11) ──
-  for (let i = 0; i < 10; i++) {
-    const row = 1 + i;
-    const [type, pIdx] = upPat[i];
-    const cols = type === 'C' ? CORRIDOR_L : WALL_PATTERNS[pIdx % WALL_PATTERNS.length].filter(c => c < leftW);
-    for (const c of cols) {
-      g[row][c] = '.';
-      g[row][W - 1 - c] = '.';  // mirror
-    }
-  }
-  // Bridge top (row 11)
-  for (const c of BRIDGE_L) { g[11][c] = '.'; g[11][W - 1 - c] = '.'; }
-  // Bridge bottom (row 12) — wider, connects to entrance
-  for (const c of BRIDGE_L) { g[12][c] = '.'; g[12][W - 1 - c] = '.'; }
-
-  // Ghost-house door row (row 14)
-  for (const c of ENTRANCE_L) {
-    g[DOOR_Y][c] = '.';
-    g[DOOR_Y][W - 1 - c] = '.';
-  }
-  g[DOOR_Y][DOORS[0]] = '-';
-  g[DOOR_Y][DOORS[1]] = '-';
-
-  // Row 13 (between bridge and door) — make walkable at bridge cols + door cols
-  const row13Cols = new Set([...BRIDGE_L, ...ENTRANCE_L]);
-  for (const c of row13Cols) { g[13][c] = '.'; g[13][W - 1 - c] = '.'; }
-
-  // Lower area — bridge top (row 20)
-  for (const c of BRIDGE_L) { g[20][c] = '.'; g[20][W - 1 - c] = '.'; }
-  // Gap row (21)
-  const gapCols = WALL_PATTERNS[0].filter(c => c < leftW);
-  for (const c of gapCols) { g[21][c] = '.'; g[21][W - 1 - c] = '.'; }
-
-  // Tunnel row (22)
-  for (let x = 1; x < W - 1; x++) g[22][x] = ' ';
-
-  // Lower area (rows 23-29)
-  for (let i = 0; i < 7; i++) {
-    const row = 23 + i;
-    const [type, pIdx] = loPat[i];
-    const cols = type === 'C' ? CORRIDOR_L : WALL_PATTERNS[pIdx % WALL_PATTERNS.length].filter(c => c < leftW);
-    for (const c of cols) {
-      g[row][c] = '.';
-      g[row][W - 1 - c] = '.';
-    }
-  }
-
-  // Border row 30
-  for (let x = 0; x < W; x++) g[30][x] = '#';
-
-  // ── Power pellets (corner quadrants) ──
-  // Row 2 is wall row; place pellets at cols 3 and W-4 (mirror pair)
-  // Row 27 is wall/corridor — only place on wall rows
-  const pwRows = [2, 27];
-  const pwCols = [3, W - 4];
-  for (const row of pwRows) {
-    for (const c of pwCols) {
-      g[row][c] = 'o';
-      g[row][W - 1 - c] = 'o';
-    }
-  }
-
-  return g;
+function subSeed(seed, attempt) {
+  let h = Math.imul((seed | 0) ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(attempt + 1, 0xc2b2ae35);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0x27d4eb2d);
+  return (h ^ (h >>> 15)) | 0;
 }
 
-// ── Find spawn below ghost house on centre line ────────────────────
-function findSpawn(g) {
-  // Search below ghost house (rows 15-19), try row 26 first
-  for (const y of [26, 27, 28, 25, 24]) {
-    for (const x of [12, 13, 14, 11, 15]) {
-      const ch = g[y][x];
-      if (ch === '.' || ch === 'o' || ch === ' ') return { x, y };
+const XS = [1, 4, 7, 10, 13];
+const YS = [1, 4, 7, 10, 13, 16, 19, 22, 25, 28];
+const CX = 4; // index of column 13
+// Ghost house: G rows 12..13, cols 10..17; walls rows 11/14, cols 9/18; door (13,11),(14,11).
+const G_TOP = 12, G_BOT = 13, G_X0 = 10, G_X1 = 17, DOOR_Y = 11;
+const SPAWN = { x: 13, y: 16 };
+const TUNNEL_ROWS = [10, 13, 16, 19];
+const MIN_WALK = 236;
+
+const nid = (i, j) => j * XS.length + i;
+const inHouse = (i, j) => (i === 3 || i === 4) && YS[j] === 13; // nodes (10,13),(13,13)
+
+function buildEdges() {
+  const edges = []; // {a, b, horiz, i, j}
+  for (let j = 0; j < YS.length; j++) {
+    for (let i = 0; i < XS.length; i++) {
+      if (inHouse(i, j)) continue;
+      if (i + 1 < XS.length && !inHouse(i + 1, j)) edges.push({ a: nid(i, j), b: nid(i + 1, j), i, j, horiz: true });
+      if (i !== CX && j + 1 < YS.length && !inHouse(i, j + 1)) edges.push({ a: nid(i, j), b: nid(i, j + 1), i, j, horiz: false });
     }
   }
-  // Fallback: first walkable tile
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++)
-      if (g[y][x] === '.' || g[y][x] === 'o' || g[y][x] === ' ')
-        return { x, y };
-  return { x: 13, y: 25 };
+  return edges;
 }
+const EDGES = buildEdges();
 
-// ── BFS connectivity check ─────────────────────────────────────────
-function isConnected(g, spawn) {
-  const isW = c => c === '.' || c === 'o' || c === ' ';
-  const visited = new Set();
-  const q = [[spawn.x, spawn.y]];
-  visited.add(spawn.x + ',' + spawn.y);
-  while (q.length) {
-    const [cx, cy] = q.shift();
-    for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
-      let nx = cx + dx, ny = cy + dy;
-      if (cy === TUNNEL_Y && (nx < 0 || nx >= W)) nx = nx < 0 ? W - 1 : 0;
-      if (ny >= 0 && ny < H && nx >= 0 && nx < W) {
-        const key = nx + ',' + ny;
-        if (isW(g[ny][nx]) && !visited.has(key)) {
-          visited.add(key); q.push([nx, ny]);
-        }
+function attempt(rng) {
+  const nNodes = XS.length * YS.length;
+  const tunnelY = TUNNEL_ROWS[Math.floor(rng() * TUNNEL_ROWS.length)];
+  const tunnelNode = nid(0, YS.indexOf(tunnelY));
+  // Implicit extra degree: centre nodes (mirror link) and the tunnel node.
+  const extra = new Array(nNodes).fill(0);
+  extra[tunnelNode] = 1;
+  const forced = new Set();
+  const alive = new Array(EDGES.length).fill(true);
+  EDGES.forEach((e, k) => {
+    if (e.horiz && e.i === 3 && (YS[e.j] === 10 || YS[e.j] === 16)) forced.add(k);
+    if (e.horiz && e.i === 3) extra[e.b] = 1; // node on col 13 linked to its mirror
+  });
+  const adj = Array.from({ length: nNodes }, () => []);
+  EDGES.forEach((e, k) => { adj[e.a].push(k); adj[e.b].push(k); });
+  const deg = (n) => {
+    let d = 0;
+    for (const k of adj[n]) if (alive[k]) d++;
+    return d === 0 ? 0 : d + extra[n];
+  };
+
+  const walkCount = () => {
+    // Left-half tiles (cols 0..13); mirrored total is 2x.
+    const seen = new Set();
+    EDGES.forEach((e, k) => {
+      if (!alive[k]) return;
+      const ea = XS[e.i], ya = YS[e.j];
+      if (e.horiz) for (let x = ea; x <= XS[e.i + 1]; x++) seen.add(ya * 32 + x);
+      else for (let y = ya; y <= YS[e.j + 1]; y++) seen.add(y * 32 + ea);
+    });
+    return 2 * (seen.size + 1); // +1 for the tunnel mouth (0, tunnelY)
+  };
+
+  const connected = () => {
+    const start = nid(CX, YS.indexOf(16));
+    const vis = new Set([start]);
+    const q = [start];
+    while (q.length) {
+      const n = q.pop();
+      for (const k of adj[n]) {
+        if (!alive[k]) continue;
+        const m = EDGES[k].a === n ? EDGES[k].b : EDGES[k].a;
+        if (!vis.has(m)) { vis.add(m); q.push(m); }
       }
     }
+    for (let n = 0; n < nNodes; n++) if (deg(n) > 0 && !vis.has(n)) return false;
+    return true;
+  };
+
+  const target = 244 + Math.floor(rng() * 36); // total walkable to aim for
+  const order = EDGES.map((_, k) => k);
+  for (let k = order.length - 1; k > 0; k--) {
+    const r = Math.floor(rng() * (k + 1));
+    [order[k], order[r]] = [order[r], order[k]];
   }
-  let tw = 0;
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++)
-      if (isW(g[y][x])) tw++;
-  return visited.size === tw;
-}
-
-// ── Dead-end check ─────────────────────────────────────────────────
-function hasDeadEnds(g) {
-  const isW = c => c === '.' || c === 'o' || c === ' ';
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      if (!isW(g[y][x])) continue;
-      let nb = 0;
-      for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
-        let nx = x + dx, ny = y + dy;
-        if (y === TUNNEL_Y && (nx < 0 || nx >= W)) nx = nx < 0 ? W - 1 : 0;
-        if (ny >= 0 && ny < H && nx >= 0 && nx < W && isW(g[ny][nx])) nb++;
+  let walk = walkCount();
+  for (let pass = 0; pass < 2 && walk > target; pass++) {
+    for (const k of order) {
+      if (walk <= target) break;
+      if (!alive[k] || forced.has(k)) continue;
+      const removed = [k];
+      alive[k] = false;
+      let ok = true;
+      // Prune dead-end chains.
+      const stack = [EDGES[k].a, EDGES[k].b];
+      while (stack.length && ok) {
+        const n = stack.pop();
+        if (deg(n) !== 1) continue;
+        const kk = adj[n].find((x) => alive[x]);
+        if (kk === undefined || forced.has(kk)) { ok = false; break; }
+        alive[kk] = false;
+        removed.push(kk);
+        stack.push(EDGES[kk].a, EDGES[kk].b);
       }
-      if (nb < 2) return true;
+      if (ok && deg(tunnelNode) === 0) ok = false;
+      if (ok) ok = connected();
+      let w = ok ? walkCount() : 0;
+      if (ok && w < MIN_WALK) ok = false;
+      if (!ok) { for (const r of removed) alive[r] = true; continue; }
+      walk = w;
     }
-  return false;
+  }
+
+  // Render left half.
+  const g = Array.from({ length: HEIGHT }, () => new Array(WIDTH).fill('#'));
+  EDGES.forEach((e, k) => {
+    if (!alive[k]) return;
+    const xa = XS[e.i], ya = YS[e.j];
+    if (e.horiz) for (let x = xa; x <= XS[e.i + 1]; x++) g[ya][x] = '.';
+    else for (let y = ya; y <= YS[e.j + 1]; y++) g[y][xa] = '.';
+  });
+  g[tunnelY][0] = ' ';
+  for (let y = G_TOP; y <= G_BOT; y++) for (let x = G_X0; x <= 13; x++) g[y][x] = 'G';
+  g[DOOR_Y][13] = '-';
+  g[SPAWN.y][13] = ' ';
+  g[DOOR_Y - 1][13] = ' ';
+
+  // Power pellets: one per left corner (mirrored to the right).
+  const pick = (y0, y1) => {
+    const c = [];
+    for (let y = y0; y <= y1; y++) for (let x = 1; x <= 4; x++) if (g[y][x] === '.') c.push([x, y]);
+    return c.length ? c[Math.floor(rng() * c.length)] : null;
+  };
+  const top = pick(1, 8), bot = pick(22, 29);
+  if (!top || !bot) return null;
+  g[top[1]][top[0]] = 'o';
+  g[bot[1]][bot[0]] = 'o';
+
+  // Blank pellets nearest the house / tunnel mouth until the count lands in range.
+  let dots = 0;
+  const cand = [];
+  for (let y = 0; y < HEIGHT; y++) for (let x = 0; x <= 13; x++) {
+    if (g[y][x] !== '.') continue;
+    dots += 2;
+    const dHouse = Math.abs(x - 13) + Math.abs(y - 13);
+    const dTun = y === tunnelY ? x : 99;
+    cand.push([Math.min(dHouse, dTun), y, x]);
+  }
+  cand.sort((p, q) => p[0] - q[0] || p[1] - q[1] || p[2] - q[2]);
+  const goal = 230 + 2 * Math.floor(rng() * 15); // even, 230..258
+  for (const [, y, x] of cand) {
+    if (dots <= goal) break;
+    g[y][x] = ' ';
+    dots -= 2;
+  }
+  if (dots < 220 || dots > 260) return null;
+
+  const grid = g.map((row) => {
+    for (let x = 0; x <= 13; x++) row[WIDTH - 1 - x] = row[x];
+    return row.join('');
+  });
+  return { width: WIDTH, height: HEIGHT, grid, spawn: { ...SPAWN }, tunnelRow: tunnelY };
 }
-
-// ── Dot / pellet count ─────────────────────────────────────────────
-function countDots(g) {
-  let c = 0;
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++)
-      if (g[y][x] === '.') c++;
-  return c;
-}
-
-function countPowerPellets(g) {
-  let c = 0;
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++)
-      if (g[y][x] === 'o') c++;
-  return c;
-}
-
-// ── Validation helpers (inlined to avoid circular import at load time)
-// These mirror rules.mjs checkers; the generator uses them for retry logic.
-// The test suite uses checkMaze() from rules.mjs for final verification.
-
-// ── Public API ─────────────────────────────────────────────────────
-const MAX_RETRIES = 500;
 
 export function generateMaze(seed) {
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-    // Sub-seed: mix seed with attempt for deterministic retry
-    const subSeed = (seed * 6364136223846793005 + (attempt * 1442695040888963407 + 1)) >>> 0;
-    const g = buildMaze(subSeed);
-
-    // Find spawn
-    const spawn = findSpawn(g);
-
-    const maze = {
-      seed,
-      width: W,
-      height: H,
-      grid: g.map(r => r.join('')),
-      spawn,
-      tunnelRow: TUNNEL_Y,
-    };
-
-    // Validate with rules.mjs (dynamic import since we're in ES module)
-    const res = _validate(maze);
-    if (res) return maze;
+  const s = Number.isFinite(seed) ? Math.trunc(seed) : 0;
+  for (let a = 0; a < 10000; a++) {
+    const m = attempt(mulberry32(subSeed(s, a)));
+    if (!m) continue;
+    const maze = { seed: s, ...m };
+    const res = checkMaze(maze);
+    if (Object.values(res).every(Boolean)) return maze;
   }
-
-  // Fallback — should rarely reach here
-  const g = buildMaze(seed);
-  const spawn = findSpawn(g);
-  return {
-    seed,
-    width: W,
-    height: H,
-    grid: g.map(r => r.join('')),
-    spawn,
-    tunnelRow: TUNNEL_Y,
-  };
-}
-
-// Lazy-loaded rules module
-let _cached = null;
-
-function _validate(maze) {
-  if (!_cached) {
-    // We can't use top-level import due to circular dependency potential.
-    // Instead, inline a fast validator that checks only what can vary per seed.
-    // Structural properties (symmetry, no 2x2, ghost house shape) are guaranteed
-    // by construction. Only connectivity and pellet count vary.
-    _cached = (m) => {
-      // Reconstruct grid for checks
-      const g = m.grid.map(r => Array.from(r));
-
-      // Connectivity (BFS from spawn)
-      const isW = c => c === '.' || c === 'o' || c === ' ';
-      const visited = new Set();
-      const q = [[m.spawn.x, m.spawn.y]];
-      visited.add(m.spawn.x + ',' + m.spawn.y);
-      while (q.length) {
-        const [cx, cy] = q.shift();
-        for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
-          let nx = cx + dx, ny = cy + dy;
-          if (cy === m.tunnelRow && (nx < 0 || nx >= 28)) nx = nx < 0 ? 27 : 0;
-          if (ny >= 0 && ny < 31 && nx >= 0 && nx < 28) {
-            const key = nx + ',' + ny;
-            if (isW(g[ny][nx]) && !visited.has(key)) {
-              visited.add(key); q.push([nx, ny]);
-            }
-          }
-        }
-      }
-      let tw = 0;
-      for (let y = 0; y < 31; y++)
-        for (let x = 0; x < 28; x++)
-          if (isW(g[y][x])) tw++;
-      if (visited.size !== tw) return null;
-
-      // Dead ends
-      for (let y = 0; y < 31; y++) {
-        for (let x = 0; x < 28; x++) {
-          if (!isW(g[y][x])) continue;
-          let nb = 0;
-          for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
-            let nx = x + dx, ny = y + dy;
-            if (y === m.tunnelRow && (nx < 0 || nx >= 28)) nx = nx < 0 ? 27 : 0;
-            if (ny >= 0 && ny < 31 && nx >= 0 && nx < 28 && isW(g[ny][nx])) nb++;
-          }
-          if (nb < 2) return null;
-        }
-      }
-
-      // Pellet count
-      let dots = 0, pw = 0;
-      for (let y = 0; y < 31; y++)
-        for (let x = 0; x < 28; x++) {
-          if (g[y][x] === '.') dots++;
-          if (g[y][x] === 'o') pw++;
-        }
-      if (dots < 220 || dots > 260) return null;
-      if (pw !== 4) return null;
-
-      return true;
-    };
-  }
-  return _cached(maze);
+  throw new Error(`generateMaze: no valid maze for seed ${seed}`);
 }
