@@ -4,9 +4,9 @@ import { createGame, step, speedForLevel } from '../src/engine.mjs';
 import { WIDTH, HEIGHT } from '../src/rules.mjs';
 import { generateMaze } from '../src/maze.mjs';
 
-/* ------------------------------------------------------------------ */
-/*  1.  createGame — shape & determinism                                */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  1.  createGame — shape & determinism                               */
+/* ================================================================== */
 for (const s of [1, 7, 42]) {
   test(`createGame(${s}) — shape`, () => {
     const g = createGame(s);
@@ -46,9 +46,9 @@ for (const s of [1, 7, 42]) {
   });
 }
 
-/* ------------------------------------------------------------------ */
-/*  2.  step purity                                                     */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  2.  step purity                                                    */
+/* ================================================================== */
 test('step — input state is not mutated', () => {
   const g = createGame(1);
   const snap = {
@@ -91,117 +91,191 @@ test('step — returned state survives JSON round-trip', () => {
   }
 });
 
-/* ------------------------------------------------------------------ */
-/*  3.  Movement — stop at a wall                                       */
-/* ------------------------------------------------------------------ */
+test('step — deep-frozen state survives (no mutation of input)', () => {
+  const m = generateMaze(1);
+  const g = createGame(1);
+  // Open a walkable path and put a dot at spawn
+  const grid = m.grid.map((row, yi) => {
+    const cols = row.split('');
+    if (yi === m.spawn.y) {
+      for (let x = 0; x < WIDTH; x++) {
+        if (cols[x] !== '#') cols[x] = x === m.spawn.x ? '.' : ' ';
+      }
+    }
+    return cols.join('');
+  });
+  // Extra pellet at (0,0) so level clear doesn't trigger
+  grid[0] = grid[0].substring(0, 1) + '.' + grid[0].substring(2);
+  g.maze = m;
+  g.grid = grid;
+  g.pelletsLeft = 2;
+  g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'right', nextDir: null };
+
+  Object.freeze(g);
+  Object.freeze(g.pacman);
+
+  const result = step(g, { dir: 'right' }, 0.05);
+  strictEqual(result.score, 10);
+  strictEqual(result.pelletsLeft, 1);
+});
+
+/* ================================================================== */
+/*  3.  Movement — stop at a wall                                      */
+/* ================================================================== */
 test('step — movement wall right', () => {
   const m = generateMaze(1);
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
-  g.grid = m.grid.slice();
-  g.pelletsLeft = 0;
-  g.pacman = { x: 13, y: 16, dir: 'right', nextDir: null };
-  // (14, 16) is already '#' in the maze
+  const g = createGame(1);
+  g.maze = m; g.grid = m.grid.slice(); g.pelletsLeft = 1;
+  g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'right', nextDir: null };
   const r = step(g, { dir: 'right' }, 0.05);
-  strictEqual(r.pacman.x, 13);
-  strictEqual(r.pacman.y, 16);
+  strictEqual(Math.round(r.pacman.x), m.spawn.x);
+  strictEqual(Math.round(r.pacman.y), m.spawn.y);
 });
 
 test('step — movement wall up', () => {
   const m = generateMaze(1);
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
-  g.grid = m.grid.slice();
-  g.pelletsLeft = 0;
-  g.pacman = { x: 13, y: 16, dir: 'up', nextDir: null };
-  // (13, 15) is already '#' in the maze
+  const g = createGame(1);
+  g.maze = m; g.grid = m.grid.slice(); g.pelletsLeft = 1;
+  g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'up', nextDir: null };
   const r = step(g, { dir: 'up' }, 0.05);
-  strictEqual(r.pacman.x, 13);
-  strictEqual(r.pacman.y, 16);
+  strictEqual(Math.round(r.pacman.x), m.spawn.x);
+  strictEqual(Math.round(r.pacman.y), m.spawn.y);
 });
 
 test('step — movement wall down', () => {
   const m = generateMaze(1);
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
-  g.grid = m.grid.slice();
-  g.pelletsLeft = 0;
-  g.pacman = { x: 13, y: 16, dir: 'down', nextDir: null };
-  // (13, 17) is already '#' in the maze
+  const g = createGame(1);
+  g.maze = m; g.grid = m.grid.slice(); g.pelletsLeft = 1;
+  g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'down', nextDir: null };
   const r = step(g, { dir: 'down' }, 0.05);
-  strictEqual(r.pacman.x, 13);
-  strictEqual(r.pacman.y, 16);
+  strictEqual(Math.round(r.pacman.x), m.spawn.x);
+  strictEqual(Math.round(r.pacman.y), m.spawn.y);
 });
 
 test('step — movement wall left', () => {
   const m = generateMaze(1);
-  // Force (12, 16) to be a wall
   const grid = m.grid.map((row, yi) => {
-    if (yi === 16) {
-      const cols = row.split('');
-      cols[12] = '#';
-      return cols.join('');
-    }
+    if (yi === 16) { const c = row.split(''); c[12] = '#'; return c.join(''); }
     return row;
   });
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
-  g.grid = grid;
-  g.pelletsLeft = 0;
-  g.pacman = { x: 13, y: 16, dir: 'left', nextDir: null };
+  const g = createGame(1);
+  g.maze = m; g.grid = grid; g.pelletsLeft = 1;
+  g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'left', nextDir: null };
   const r = step(g, { dir: 'left' }, 0.05);
-  strictEqual(r.pacman.x, 13);
-  strictEqual(r.pacman.y, 16);
+  strictEqual(Math.round(r.pacman.x), m.spawn.x);
+  strictEqual(Math.round(r.pacman.y), m.spawn.y);
 });
 
-/* ------------------------------------------------------------------ */
-/*  4.  Buffered turn — applies when forward blocked                    */
-/* ------------------------------------------------------------------ */
-test('step — buffered nextDir applied when forward is blocked', () => {
-  const m = generateMaze(1);
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
-  // Block right of spawn (14, 16)
-  const grid = m.grid.map((row, yi) => {
-    const cols = row.split('');
-    if (yi === m.spawn.y) {
-      cols[m.spawn.x + 1] = '#';
-    }
-    return cols.join('');
-  });
-  g.grid = grid;
-  // Place a pellet at (0, 0) so level clear won't trigger
-  grid[0] = '.' + grid[0].substring(1);
-  g.grid = grid;
+/* ================================================================== */
+/*  4.  Continuous movement                                            */
+/* ================================================================== */
+test('step — continuous movement: 1 sec at level 1 ≈ 8 tiles', () => {
+  const grid = Array.from({ length: HEIGHT }, () =>
+    '#'.repeat(WIDTH));
+  for (let x = 0; x < WIDTH; x++) grid[10] = grid[10].substring(0, x) + ' ' + grid[10].substring(x + 1);
+  // Wall at x=21 to prevent Pac-Man from running off
+  grid[10] = grid[10].substring(0, 21) + '#' + grid[10].substring(22);
+  const maze = { seed: 999, width: WIDTH, height: HEIGHT, grid, spawn: { x: 0, y: 10 }, tunnelRow: 10 };
+  const g = createGame(1);
+  g.maze = maze; g.grid = maze.grid.slice();
+  // Place a pellet far from Pac-Man so level clear doesn't trigger
+  g.grid[1] = g.grid[1].substring(0, 1) + '.' + g.grid[1].substring(2);
   g.pelletsLeft = 1;
-  g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'right', nextDir: 'up' };
+  g.pacman = { x: 0, y: 10, dir: 'right', nextDir: null };
 
-  // Forward (right) blocked → apply nextDir='up'
-  const r = step(g, {}, 0.05);
-  strictEqual(r.pacman.dir, 'up');
-  strictEqual(r.pacman.nextDir, null);
+  let cur = g;
+  for (let i = 0; i < 20; i++) {
+    cur = step(cur, { dir: 'right' }, 0.05);
+  }
+  strictEqual(Math.round(cur.pacman.x), 8, 'level 1: 1 sec should advance ~8 tiles');
+  strictEqual(Math.round(cur.pacman.y), 10);
 });
 
-/* ------------------------------------------------------------------ */
-/*  5.  Immediate reversal                                              */
-/* ------------------------------------------------------------------ */
-test('step — immediate reversal reverses direction and moves', () => {
+test('step — continuous movement: level 2 moves farther than level 1', () => {
+  const grid = Array.from({ length: HEIGHT }, () =>
+    '#'.repeat(WIDTH));
+  for (let x = 0; x < WIDTH; x++) grid[10] = grid[10].substring(0, x) + ' ' + grid[10].substring(x + 1);
+  const maze = { seed: 999, width: WIDTH, height: HEIGHT, grid, spawn: { x: 0, y: 10 }, tunnelRow: 10 };
+
+  let g1 = createGame(1);
+  g1.maze = maze; g1.grid = maze.grid.slice();
+  g1.grid[1] = g1.grid[1].substring(0, 1) + '.' + g1.grid[1].substring(2);
+  g1.pelletsLeft = 1;
+  g1.pacman = { x: 0, y: 10, dir: 'right', nextDir: null };
+
+  let g2 = createGame(1, { level: 2 });
+  g2.maze = maze; g2.grid = maze.grid.slice();
+  g2.grid[1] = g2.grid[1].substring(0, 1) + '.' + g2.grid[1].substring(2);
+  g2.pelletsLeft = 1;
+  g2.pacman = { x: 0, y: 10, dir: 'right', nextDir: null };
+
+  for (let i = 0; i < 10; i++) {
+    g1 = step(g1, { dir: 'right' }, 0.05);
+    g2 = step(g2, { dir: 'right' }, 0.05);
+  }
+  ok(g2.pacman.x > g1.pacman.x, 'level 2 should move farther than level 1 in same time');
+});
+
+/* ================================================================== */
+/*  5.  Buffered nextDir — saved on every step (not only when blocked) */
+/* ================================================================== */
+test('step — nextDir saved on every step (not only when blocked)', () => {
   const m = generateMaze(1);
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
-  g.grid = m.grid.slice();
-  g.pelletsLeft = 0;
-  g.pacman = { x: 13, y: 16, dir: 'right', nextDir: null };
-
-  const r = step(g, { dir: 'left' }, 0.05);
-  strictEqual(r.pacman.dir, 'left');
-  strictEqual(r.pacman.x, 12);
-  strictEqual(r.pacman.y, 16);
+  const g = createGame(1);
+  g.maze = m; g.grid = m.grid.slice(); g.pelletsLeft = 1;
+  g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'right', nextDir: null };
+  const r = step(g, { dir: 'up' }, 0.05);
+  strictEqual(r.pacman.nextDir, 'up', 'nextDir saved even when turn not open');
+  strictEqual(r.pacman.dir, 'right', 'current dir unchanged (not reversal)');
 });
 
-/* ------------------------------------------------------------------ */
-/*  6.  Never entering wall/house/door tiles — long random run          */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  6.  Turning at an open junction while moving                      */
+/* ================================================================== */
+test('step — turning at open junction while moving', () => {
+  const grid = Array.from({ length: HEIGHT }, () =>
+    '#'.repeat(WIDTH));
+  // Row 10 corridor from 0 to 10
+  for (let x = 0; x <= 10; x++) grid[10] = grid[10].substring(0, x) + ' ' + grid[10].substring(x + 1);
+  // Turn at (5,10) — up to (5,9)
+  grid[9] = grid[9].substring(0, 5) + ' ' + grid[9].substring(6);
+  // Close right side of row 10 after x=10
+  for (let x = 11; x < WIDTH; x++) grid[10] = grid[10].substring(0, x) + '#' + grid[10].substring(x + 1);
+  const maze = { seed: 999, width: WIDTH, height: HEIGHT, grid, spawn: { x: 0, y: 10 }, tunnelRow: 10 };
+
+  const g = createGame(1);
+  g.maze = maze; g.grid = maze.grid.slice();
+  // Extra pellet far away
+  g.grid[1] = g.grid[1].substring(0, 1) + '.' + g.grid[1].substring(2);
+  g.pelletsLeft = 1;
+  g.pacman = { x: 0, y: 10, dir: 'right', nextDir: null };
+
+  let cur = g;
+  for (let i = 0; i < 20; i++) {
+    cur = step(cur, { dir: 'up' }, 0.05);
+  }
+  strictEqual(cur.pacman.dir, 'up', 'turned up at open junction');
+  strictEqual(Math.round(cur.pacman.x), 5, 'turn happened at x=5');
+});
+
+/* ================================================================== */
+/*  7.  Immediate reversal                                             */
+/* ================================================================== */
+test('step — immediate reversal reverses direction', () => {
+  const m = generateMaze(1);
+  const g = createGame(1);
+  g.maze = m; g.grid = m.grid.slice(); g.pelletsLeft = 1;
+  g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'right', nextDir: null };
+  const r = step(g, { dir: 'left' }, 0.05);
+  strictEqual(r.pacman.dir, 'left', 'reversed direction');
+  strictEqual(r.pacman.nextDir, null, 'no nextDir after reversal');
+  ok(r.pacman.x < m.spawn.x, 'moved left after reversal');
+  ok(r.pacman.x > m.spawn.x - 1, 'did not overshoot');
+});
+
+/* ================================================================== */
+/*  8.  Never entering wall/house/door tiles over long seeded run     */
+/* ================================================================== */
 function seededRandom(seed) {
   let s = seed | 0;
   return () => {
@@ -215,156 +289,143 @@ test('step — never enters wall/house/door over long seeded run', () => {
   const dirs = ['left', 'right', 'up', 'down', null];
   for (const seed of [1, 2, 3, 10, 99, 200]) {
     const m = generateMaze(seed);
-    const g = createGame(seed, { level: 1 });
+    const g = createGame(seed);
     g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: null, nextDir: null };
-
     const rng = seededRandom(seed * 7);
-    const inputs = Array.from({ length: 200 }, () => ({
-      dir: dirs[Math.floor(rng() * dirs.length)],
-    }));
-
+    const inputs = Array.from({ length: 200 }, () => ({ dir: dirs[Math.floor(rng() * dirs.length)] }));
     for (const inp of inputs) {
       const r = step(g, inp, 0.05);
       const px = Math.round(r.pacman.x);
       const py = Math.round(r.pacman.y);
       ok(px >= 0 && px < WIDTH && py >= 0 && py < HEIGHT,
-         `seed ${seed} step: out of bounds (${px}, ${py})`);
+         `seed ${seed}: out of bounds (${px}, ${py})`);
       ok(r.maze.grid[py][px] !== '#',
-         `seed ${seed} step: on wall (${px}, ${py})`);
+         `seed ${seed}: on wall (${px}, ${py})`);
       ok(r.maze.grid[py][px] !== 'G',
-         `seed ${seed} step: in ghost house (${px}, ${py})`);
+         `seed ${seed}: in ghost house (${px}, ${py})`);
       ok(r.maze.grid[py][px] !== '-',
-         `seed ${seed} step: on door (${px}, ${py})`);
+         `seed ${seed}: on door (${px}, ${py})`);
       g.status = 'playing';
     }
   }
 });
 
-/* ------------------------------------------------------------------ */
-/*  7.  Tunnel wrap — left edge                                         */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  9.  Tunnel wrap — left edge                                        */
+/* ================================================================== */
 test('step — tunnel wrap left edge', () => {
   const m = generateMaze(1);
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
-  // Make the tunnel row walkable — open cols 0-1 and 26-27 (tunnel entrances)
+  const g = createGame(1);
+  // Open the tunnel entrances (cols 0-1 and 26-27) on the tunnel row
   g.grid = m.grid.map((row, i) =>
     i === m.tunnelRow
       ? row.split('').map((c, j) => (j <= 1 || j >= 26 ? ' ' : c)).join('')
       : row
   );
-  // Ensure pelletsLeft ≠ 0 so level clear doesn't trigger
-  g.grid = g.grid.map((row, yi) => yi === 0 ? '.' + row.substring(1) : row);
+  // Put a pellet far away so level clear doesn't trigger
+  g.grid[1] = g.grid[1].substring(0, 1) + '.' + g.grid[1].substring(2);
   g.pelletsLeft = 1;
   g.pacman = { x: 2, y: m.tunnelRow, dir: 'left', nextDir: null };
 
-  // Step 1: moves from 2 to 1
-  const r1 = step(g, { dir: 'left' }, 0.05);
-  strictEqual(r1.pacman.x, 1);
-  strictEqual(r1.pacman.y, m.tunnelRow);
-
-  // Step 2: moves from 1 to 0 (tunnel entrance)
-  const r2 = step(r1, { dir: 'left' }, 0.05);
-  strictEqual(r2.pacman.x, 0);
-  strictEqual(r2.pacman.y, m.tunnelRow);
-
-  // Step 3: wraps from 0 to 27
-  const r3 = step(r2, { dir: 'left' }, 0.05);
-  strictEqual(r3.pacman.x, 27);
-  strictEqual(r3.pacman.y, m.tunnelRow);
+  // Move left: 2→1→0→wrap→27. Each step moves ~0.4 tiles left.
+  // From x=2, need ~8 steps (3 tiles ÷ 0.4) to reach x=0 and wrap.
+  // After 8 steps, Pac-Man should be at ~26.6 (wrapped).
+  let cur = g;
+  for (let i = 0; i < 8; i++) {
+    cur = step(cur, { dir: 'left' }, 0.05);
+  }
+  ok(cur.pacman.x > 25, `has wrapped past left edge (got ${Math.round(cur.pacman.x)})`);
+  strictEqual(Math.round(cur.pacman.y), m.tunnelRow);
 });
 
-/* ------------------------------------------------------------------ */
-/*  8.  Tunnel wrap — right edge                                        */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  10. Tunnel wrap — right edge                                       */
+/* ================================================================== */
 test('step — tunnel wrap right edge', () => {
   const m = generateMaze(1);
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
+  const g = createGame(1);
   g.grid = m.grid.map((row, i) =>
     i === m.tunnelRow
       ? row.split('').map((c, j) => (j <= 1 || j >= 26 ? ' ' : c)).join('')
       : row
   );
-  g.grid = g.grid.map((row, yi) => yi === 0 ? '.' + row.substring(1) : row);
+  g.grid[1] = g.grid[1].substring(0, 1) + '.' + g.grid[1].substring(2);
   g.pelletsLeft = 1;
   g.pacman = { x: 25, y: m.tunnelRow, dir: 'right', nextDir: null };
 
-  const r1 = step(g, { dir: 'right' }, 0.05);
-  strictEqual(r1.pacman.x, 26);
-  strictEqual(r1.pacman.y, m.tunnelRow);
-
-  const r2 = step(r1, { dir: 'right' }, 0.05);
-  strictEqual(r2.pacman.x, 27);
-  strictEqual(r2.pacman.y, m.tunnelRow);
-
-  const r3 = step(r2, { dir: 'right' }, 0.05);
-  strictEqual(r3.pacman.x, 0);
-  strictEqual(r3.pacman.y, m.tunnelRow);
+  // Move right: 25→26→27→wrap→0. About 5 sub-steps. After wrap, continue left.
+  let cur = g;
+  for (let i = 0; i < 10; i++) {
+    cur = step(cur, { dir: 'right' }, 0.05);
+  }
+  // After wrapping (at step ~5), Pac-Man is at ~0 moving left
+  // After 10 steps, Pac-Man moved left from 0 for about 5 more steps
+  ok(cur.pacman.x < 5, 'has wrapped past right edge to left side');
+  strictEqual(Math.round(cur.pacman.y), m.tunnelRow);
 });
 
-/* ------------------------------------------------------------------ */
-/*  9.  Pellet eating — dot = 10                                        */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  11. Pellet eating — dot = 10                                       */
+/* ================================================================== */
 test('step — eating dot pellet = 10', () => {
   const m = generateMaze(1);
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
-  // Place a dot at (spawn.x+1, spawn.y) — this is (14, 16) in the maze
-  // In the original maze, (14, 16) is '#' (wall), so we need to open it
+  const g = createGame(1);
+  // Clear walkable tiles on spawn row, place pellet at spawn
   const grid = m.grid.map((row, yi) => {
     if (yi === m.spawn.y) {
       const cols = row.split('');
-      cols[m.spawn.x + 1] = '.';  // walkable pellet
+      for (let x = 0; x < WIDTH; x++) {
+        if (cols[x] !== '#') cols[x] = x === m.spawn.x ? '.' : ' ';
+      }
       return cols.join('');
     }
     return row;
   });
+  // Extra pellet so level clear doesn't trigger
+  grid[1] = grid[1].substring(0, 1) + '.' + grid[1].substring(2);
   g.grid = grid;
-  g.grid[0] = ' ' + g.grid[0].substring(1); // extra pellet so level clear doesn't trigger
   g.pelletsLeft = 2;
-  g.score = 0;
+  // Start Pac-Man AT the pellet
   g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'right', nextDir: null };
 
   const r = step(g, { dir: 'right' }, 0.05);
-  strictEqual(r.score, 10);
-  strictEqual(r.pelletsLeft, 1);
-  strictEqual(r.grid[m.spawn.y][m.spawn.x + 1], ' ');
+  strictEqual(r.score, 10, 'score incremented by 10');
+  strictEqual(r.pelletsLeft, 1, 'pellets decreased');
+  strictEqual(r.grid[m.spawn.y][m.spawn.x], ' ', 'tile became open');
 });
 
-/* ------------------------------------------------------------------ */
-/*  10. Power pellet eating — 50                                        */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  12. Power pellet eating — 50                                       */
+/* ================================================================== */
 test('step — eating power pellet = 50', () => {
   const m = generateMaze(1);
-  const g = createGame(1, { level: 1 });
-  g.maze = m;
+  const g = createGame(1);
   const grid = m.grid.map((row, yi) => {
     if (yi === m.spawn.y) {
       const cols = row.split('');
-      cols[m.spawn.x + 1] = 'o';
+      for (let x = 0; x < WIDTH; x++) {
+        if (cols[x] !== '#') cols[x] = x === m.spawn.x ? 'o' : ' ';
+      }
       return cols.join('');
     }
     return row;
   });
+  grid[1] = grid[1].substring(0, 1) + '.' + grid[1].substring(2);
   g.grid = grid;
-  g.grid[0] = ' ' + g.grid[0].substring(1);
   g.pelletsLeft = 2;
-  g.score = 0;
   g.pacman = { x: m.spawn.x, y: m.spawn.y, dir: 'right', nextDir: null };
 
   const r = step(g, { dir: 'right' }, 0.05);
-  strictEqual(r.score, 50);
-  strictEqual(r.pelletsLeft, 1);
-  strictEqual(r.grid[m.spawn.y][m.spawn.x + 1], ' ');
+  strictEqual(r.score, 50, 'score incremented by 50');
+  strictEqual(r.pelletsLeft, 1, 'pellets decreased');
+  strictEqual(r.grid[m.spawn.y][m.spawn.x], ' ', 'tile became open');
 });
 
-/* ------------------------------------------------------------------ */
-/*  11. No pellet skipped with large dt                                 */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  13. No pellet skipped with large dt                                */
+/* ================================================================== */
 test('step — no pellet skipped with large dt (0.25s)', () => {
   const m = generateMaze(2);
-  // Create a corridor on row 10, cols 1-10 — FORCE all to '.'
   const grid = m.grid.map((row, yi) => {
     if (yi === 10) {
       const cols = row.split('');
@@ -373,9 +434,8 @@ test('step — no pellet skipped with large dt (0.25s)', () => {
     }
     return row;
   });
-  const g = createGame(2, { level: 1 });
-  g.maze = m;
-  g.grid = grid;
+  const g = createGame(2);
+  g.maze = m; g.grid = grid;
 
   let initialPellets = 0;
   for (let y = 0; y < HEIGHT; y++)
@@ -399,27 +459,25 @@ test('step — no pellet skipped with large dt (0.25s)', () => {
   strictEqual(remainingOnCorridor, 0, 'some pellets were skipped with large dt');
 });
 
-/* ------------------------------------------------------------------ */
-/*  12. Level clear                                                   */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  14. Level clear                                                    */
+/* ================================================================== */
 test('step — level clear → level + 1, seed + 1, new maze, score/lives kept', () => {
   const m = generateMaze(1);
   const g = createGame(1, { level: 5 });
-  g.maze = m;
-  // Clear the maze except spawn and one pellet next to it
+  // Clear all walkable tiles except one dot pellet at (spawn.x, spawn.y)
+  // Start Pac-Man AT the pellet so eating happens in one step
   const grid = m.grid.map((row, yi) => {
     const cols = row.split('');
     for (let x = 0; x < WIDTH; x++) {
       const ch = cols[x];
       if (ch !== '#' && ch !== 'G' && ch !== '-') {
-        cols[x] = ' ';  // clear everything walkable
+        cols[x] = (x === m.spawn.x && yi === m.spawn.y) ? '.' : ' ';
       }
     }
-    // Leave exactly one pellet at (spawn.x + 1, spawn.y)
-    cols[m.spawn.x + 1] = '.';
     return cols.join('');
   });
-  g.grid = grid;
+  g.maze = m; g.grid = grid;
   g.pelletsLeft = 1;
   g.score = 500;
   g.lives = 2;
@@ -437,20 +495,21 @@ test('step — level clear → level + 1, seed + 1, new maze, score/lives kept',
   strictEqual(r.status, 'playing');
 });
 
-/* ------------------------------------------------------------------ */
-/*  13. Game over — step returns unchanged                              */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  15. Game over — step returns unchanged                             */
+/* ================================================================== */
 test('step — gameover state is returned unchanged', () => {
   const g = createGame(1);
   g.status = 'gameover';
   const snap = JSON.parse(JSON.stringify(g));
   const r = step(g, { dir: 'right' }, 0.05);
   deepStrictEqual(JSON.parse(JSON.stringify(r)), snap);
+  ok(r === g, 'step returns the EXACT same object for gameover');
 });
 
-/* ------------------------------------------------------------------ */
-/*  14. speedForLevel — increasing then capped                          */
-/* ------------------------------------------------------------------ */
+/* ================================================================== */
+/*  16. speedForLevel — strictly increasing then capped                */
+/* ================================================================== */
 test('speedForLevel — strictly increasing then capped at 10', () => {
   const v = [];
   for (let l = 1; l <= 10; l++) v.push(speedForLevel(l));
@@ -462,4 +521,22 @@ test('speedForLevel — strictly increasing then capped at 10', () => {
   strictEqual(v[9], 10.0);
   for (let i = 1; i < v.length; i++) ok(v[i] >= v[i - 1], `speed dropped at level ${i + 1}`);
   for (const s of v) ok(s <= 10, `speed exceeds cap`);
+});
+
+/* ================================================================== */
+/*  17. PRNG evolves deterministically                                 */
+/* ================================================================== */
+test('step — rng evolves deterministically across steps', () => {
+  const g = createGame(1);
+  const initialRng = g.rng;
+  const r1 = step(g, { dir: 'right' }, 0.05);
+  const r2 = step(r1, { dir: 'right' }, 0.05);
+  ok(r1.rng !== initialRng, 'rng changed after first step');
+  ok(r2.rng !== r1.rng, 'rng changed after second step');
+  // Determinism: re-create from scratch and replay
+  const g2 = createGame(1);
+  const r1b = step(g2, { dir: 'right' }, 0.05);
+  const r2b = step(r1b, { dir: 'right' }, 0.05);
+  strictEqual(r1.rng, r1b.rng, 'same rng after same replay');
+  strictEqual(r2.rng, r2b.rng, 'same rng after two steps of replay');
 });
