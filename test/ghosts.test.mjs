@@ -396,6 +396,70 @@ test('eating four frightened ghosts yields 200+400+800+1600', () => {
 });
 
 /* ================================================================== */
+/*  8b. Combo reset on power pellet (bug fix)                          */
+/* ================================================================== */
+test('power pellet resets ghostCombo to 0; next eaten ghost scores 200', () => {
+  const m = generateMaze(1);
+  const g = createGame(1);
+  let state = g;
+  state.maze = m;
+  state.grid = m.grid.slice();
+
+  // Place a power pellet at (10, 10)
+  const pp = { x: 10, y: 10 };
+  state.grid[pp.y] = state.grid[pp.y].substring(0, pp.x) + 'o' + state.grid[pp.y].substring(pp.x + 1);
+  // Pac-Man directly on the power pellet
+  state.pacman = { x: pp.x, y: pp.y, tx: pp.x, ty: pp.y, ox: 0, oy: 0, dir: null, nextDir: null };
+
+  // Ensure ghosts are far from Pac-Man so they don't get eaten in this step
+  const farPos = { x: 25, y: 27 };
+  state.ghosts = state.ghosts.map(gh => ({
+    ...gh, tx: farPos.x, ty: farPos.y, ox: 0, oy: 0,
+    x: farPos.x, y: farPos.y, dir: 'right', mode: 'chase',
+  }));
+
+  // Add extra pellet far away to prevent level clear
+  state.grid[1] = state.grid[1].substring(0, 1) + '.' + state.grid[1].substring(2);
+  let pelletsCount = 0;
+  for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) {
+    if (state.grid[y][x] === '.' || state.grid[y][x] === 'o') pelletsCount++;
+  }
+  state.pelletsLeft = pelletsCount;
+
+  // Start with combo > 0 — simulate 3 ghosts already eaten in previous pellet round
+  state.ghostCombo = 3;
+
+  // Step 1: eat power pellet — ghosts are far away so only pellet is consumed
+  state = step(state, { dir: null }, 0.05);
+
+  // Combo should have been reset to 0 by the power pellet
+  strictEqual(state.ghostCombo, 0, 'combo reset to 0 on power pellet');
+  strictEqual(state.score, 50, 'power pellet scored 50');
+  // Ghosts should now be frightened (reversed by power pellet)
+  for (const gh of state.ghosts) {
+    strictEqual(gh.mode, 'frightened', `${gh.id} is frightened after power pellet`);
+  }
+
+  // Step 2: move blinky onto Pac-Man's tile so it gets eaten (others stay far away)
+  state.ghosts = state.ghosts.map(gh => {
+    if (gh.id === 'blinky') {
+      return { ...gh, tx: pp.x, ty: pp.y, ox: 0, oy: 0,
+               x: pp.x, y: pp.y, dir: null, mode: 'frightened', _origMode: 'chase' };
+    }
+    // Other ghosts stay far away
+    return { ...gh, tx: 25, ty: 27, ox: 0, oy: 0,
+             x: 25, y: 27, dir: null, mode: 'frightened', _origMode: 'chase' };
+  });
+
+  // Step 2: ghost on same tile, frightened — should be eaten with combo=0 → 200pts
+  state = step(state, { dir: null }, 0.05);
+
+  strictEqual(state.score, 250, '200 (ghost) + 50 (pellet) = 250');
+  strictEqual(state.ghostCombo, 1, 'combo incremented to 1');
+  strictEqual(state.ghosts.find(g => g.id === 'blinky').mode, 'eaten', 'ghost eaten');
+});
+
+/* ================================================================== */
 /*  9.  Eaten ghost returns to house and revives                       */
 /* ================================================================== */
 test('eaten ghost returns to house then revives', () => {
@@ -405,24 +469,25 @@ test('eaten ghost returns to house then revives', () => {
   state.maze = m;
   state.grid = m.grid.slice();
 
-  // Place blinky in eaten mode just outside the house
+  // Place blinky in eaten mode OUTSIDE the house, far to the left.
+  // It must traverse the maze, cross the '-' door, and enter the house.
   state.ghosts = state.ghosts.map(gh => {
     if (gh.id === 'blinky') {
-      return { ...gh, tx: 13, ty: 12, ox: 0, oy: 0, mode: 'eaten',
-               x: 13, y: 12, dir: 'down' };
+      return { ...gh, tx: 5, ty: 1, ox: 0, oy: 0, mode: 'eaten',
+               x: 5, y: 1, dir: 'right' };
     }
     // Move other ghosts far away so they don't interfere
     return { ...gh, tx: 25, ty: 27, ox: 0, oy: 0, mode: 'scatter',
              x: 25, y: 27, dir: null };
   });
   // Pac-Man far away from blinky so no collision triggers pacmanReset
-  state.pacman = { x: 3, y: 1, tx: 3, ty: 1, ox: 0, oy: 0, dir: 'right', nextDir: null };
+  state.pacman = { x: 27, y: 30, tx: 27, ty: 30, ox: 0, oy: 0, dir: 'right', nextDir: null };
 
-  // Step until blinky reaches house center
+  // Step many frames until blinky reaches the house and transitions to 'house' mode
   let s = state;
   let foundHouse = false;
-  for (let i = 0; i < 30; i++) {
-    s = step(s, { dir: 'down' }, 0.05);
+  for (let i = 0; i < 600; i++) {
+    s = step(s, { dir: null }, 1 / 60);
     const blinky = s.ghosts.find(g => g.id === 'blinky');
     if (blinky.mode === 'house') {
       foundHouse = true;
@@ -432,8 +497,8 @@ test('eaten ghost returns to house then revives', () => {
   ok(foundHouse, 'blinky entered house mode while returning from eaten');
 
   // After a few more steps, the house ghost should be released
-  for (let i = 0; i < 5; i++) {
-    s = step(s, { dir: 'down' }, 0.05);
+  for (let i = 0; i < 20; i++) {
+    s = step(s, { dir: null }, 1 / 60);
   }
   const blinky = s.ghosts.find(g => g.id === 'blinky');
   ok(blinky.mode !== 'eaten' && blinky.mode !== 'house',

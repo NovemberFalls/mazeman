@@ -94,7 +94,7 @@ function canGoGhost(grid, maze, tx, ty, dir, mode) {
   const n = neighbour(maze, tx, ty, dir);
   if (n === null) return false;
   // '-' door: only passable for ghosts in house mode (leaving) or eaten mode (returning)
-  if (grid[n.y][n.x] === '-' && mode !== 'house' && mode !== 'eaten') return false;
+  if (grid[n.y][n.x] === '-') return mode === 'house' || mode === 'eaten';
   // 'G' tiles (ghost house interior): only allowed for house/eaten mode
   if (grid[n.y][n.x] === 'G') {
     if (mode === 'house' || mode === 'eaten') return true;
@@ -538,7 +538,7 @@ export function step(state, input, dt) {
     combo = 0;
     for (const g of gh) {
       if (g.mode !== 'eaten' && g.mode !== 'house') {
-        g._origMode = g.mode;
+        g._origMode = ghostMode;
         if (g.dir) g.dir = REVERSE[g.dir];
         g.mode = 'frightened';
       }
@@ -588,7 +588,8 @@ export function step(state, input, dt) {
 
   // --- Collision detection ---
   let lives = state.lives;
-  combo = state.ghostCombo;
+  // combo is already 0 if a power pellet was eaten (line 538); only take from state when no pellet
+  if (powerPelletsEaten === 0) combo = state.ghostCombo;
   let pacmanReset = false;
 
   // Check collisions (only with non-eaten ghosts)
@@ -649,7 +650,7 @@ export function step(state, input, dt) {
       const f = toFloat(e);
       const ghostOut = gh.map(g => {
         const fr = toFloat(g);
-        return { id: g.id, personality: g.personality, x: fr.x, y: fr.y, dir: g.dir, mode: g.mode };
+        return { id: g.id, personality: g.personality, x: fr.x, y: fr.y, tx: g.tx, ty: g.ty, ox: g.ox, oy: g.oy, dir: g.dir, mode: g.mode };
       });
       return {
         seed: state.seed, level: state.level, maze: state.maze, grid,
@@ -668,7 +669,7 @@ export function step(state, input, dt) {
     const f = toFloat(e);
     const ghostOut = gh.map(g => {
       const fr = toFloat(g);
-      return { id: g.id, personality: g.personality, x: fr.x, y: fr.y, dir: g.dir, mode: g.mode };
+      return { id: g.id, personality: g.personality, x: fr.x, y: fr.y, tx: g.tx, ty: g.ty, ox: g.ox, oy: g.oy, dir: g.dir, mode: g.mode };
     });
     return {
       seed: state.seed, level: state.level, maze: state.maze, grid,
