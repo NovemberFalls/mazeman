@@ -60,11 +60,11 @@ function isDoor(x, y) {
   return y === DOOR_Y && (x === DOOR_XS[0] || x === DOOR_XS[1]);
 }
 
-/** Is a tile walkable for ghost movement? Ghosts can use '-', 'G', '.', 'o', ' '. */
+/** Is a tile walkable for ghost movement? Ghosts can use 'G', '.', 'o', ' '. */
 function ghostTileOpen(grid, x, y) {
   if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return false;
   const ch = grid[y][x];
-  return ch === '.' || ch === 'o' || ch === ' ' || ch === '-' || ch === 'G';
+  return ch === 'G' || ch === '.' || ch === 'o' || ch === ' ';
 }
 
 /** Neighbour tile in dir with exact tunnel wrap; null if off-grid. */
@@ -88,11 +88,14 @@ function tileOpen(grid, x, y) {
   return rulesIsWalkable(grid[y][x]);
 }
 
-/** Can a ghost move in direction? (allows '-', 'G' too) */
-function canGoGhost(grid, maze, tx, ty, dir) {
+/** Can a ghost move in direction? (allows 'G'; door restricted by mode) */
+function canGoGhost(grid, maze, tx, ty, dir, mode) {
   if (!dir || !(dir in DIR_DX)) return false;
   const n = neighbour(maze, tx, ty, dir);
-  return n !== null && ghostTileOpen(grid, n.x, n.y);
+  if (n === null) return false;
+  // '-' door: only passable for ghosts in house mode (leaving) or eaten mode (returning)
+  if (grid[n.y][n.x] === '-' && mode !== 'house' && mode !== 'eaten') return false;
+  return ghostTileOpen(grid, n.x, n.y);
 }
 
 function wrapTile(e, maze) {
@@ -230,7 +233,7 @@ export function ghostTarget(state, ghostId) {
     return { x: 13, y: 10 };
   }
   if (mode === 'eaten') {
-    return { x: 13, y: 13 }; // house center — ghost passes through door then enters house
+    return { x: 13, y: 11 }; // house door — ghost passes through to enter
   }
   if (mode === 'frightened') {
     return { x: pTx, y: pTy };
@@ -288,12 +291,12 @@ function frightTimerDuration(level) {
  * Pick open neighbours of (tx, ty) excluding reverse direction.
  * Returns all walkable directions minus reverse (unless allowReverse is true).
  */
-function getOpenDirs(grid, maze, tx, ty, dir, allowReverse) {
+function getOpenDirs(grid, maze, tx, ty, dir, allowReverse, mode) {
   const reverse = dir ? REVERSE[dir] : null;
   const options = [];
   for (const d of ['left', 'right', 'up', 'down']) {
     if (d === reverse && !allowReverse) continue;
-    if (canGoGhost(grid, maze, tx, ty, d)) options.push(d);
+    if (canGoGhost(grid, maze, tx, ty, d, mode)) options.push(d);
   }
   return options;
 }
@@ -316,7 +319,7 @@ function moveGhost(grid, maze, g, remaining, target, rng, isFrightened) {
   while (remaining > 0) {
     // At tile centre? Pick new direction.
     if (g.ox === 0 && g.oy === 0) {
-      const openDirs = getOpenDirs(grid, maze, g.tx, g.ty, g.dir, canReverse);
+      const openDirs = getOpenDirs(grid, maze, g.tx, g.ty, g.dir, canReverse, ghostMode);
 
       if (openDirs.length === 0) {
         return null; // stuck
@@ -324,8 +327,16 @@ function moveGhost(grid, maze, g, remaining, target, rng, isFrightened) {
 
       let chosen;
       if (isFrightened) {
-        // Frightened: pick random direction (using state.rng)
-        chosen = openDirs[rng % openDirs.length];
+        // Frightened: pick random direction from openDirs
+        // Reverse is already excluded by getOpenDirs (canReverse is false for frightened)
+        // ...unless the ghost is in house/eaten mode and canReverse is true.
+        // We need to exclude reverse for frightened even when canReverse is true.
+        const reverseDir = g.dir ? REVERSE[g.dir] : null;
+        const nonReverseOptions = reverseDir
+          ? openDirs.filter(d => d !== reverseDir)
+          : openDirs;
+        const pool = nonReverseOptions.length > 0 ? nonReverseOptions : openDirs;
+        chosen = pool[rng % pool.length];
       } else if (openDirs.length === 1) {
         chosen = openDirs[0];
       } else {
@@ -344,7 +355,7 @@ function moveGhost(grid, maze, g, remaining, target, rng, isFrightened) {
       }
 
       // Verify we can actually move there
-      if (!canGoGhost(grid, maze, g.tx, g.ty, chosen)) {
+      if (!canGoGhost(grid, maze, g.tx, g.ty, chosen, ghostMode)) {
         return null;
       }
       g.dir = chosen;
@@ -384,7 +395,7 @@ export function createGame(seed = 1, options = {}) {
   const spawn = maze.spawn;
 
   // Determine if ghosts should be created
-  const enableGhosts = options.ghosts === true; // default: false for backward compat
+  const enableGhosts = options.ghosts !== false; // default: true
 
   const state = {
     seed,
@@ -606,9 +617,8 @@ export function step(state, input, dt) {
       delete g._origMode;
     }
 
-    // Reset timers
+    // Reset timers (keep current phase - don't reset ghostMode to scatter)
     modeTimer = 0;
-    ghostMode = 'scatter';
     newFrightTimer = 0;
     combo = 0;
 
