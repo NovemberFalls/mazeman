@@ -1,0 +1,12 @@
+import { resolve } from 'node:path';
+const d = import.meta.dirname;
+console.log('dirname:', d);
+const ROOT = resolve(d, '..', '..');
+console.log('ROOT:', ROOT);
+console.log('ROOT (noBackslash):', ROOT.replace(/\\/g, '/'));
+const pathname = '/index.html';
+const fp = resolve(ROOT, pathname);
+console.log('fp:', fp);
+console.log('fp (noBackslash):', fp.replace(/\\/g, '/'));
+console.log('fp starts with ROOT:', fp.startsWith(ROOT));
+console.log('fp starts with ROOT + /:', fp.startsWith(ROOT.replace(/\\/g, '/') + '/'));

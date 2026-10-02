@@ -4,6 +4,11 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "invariants": "node scripts/invariants.mjs"
+    "invariants": "node scripts/invariants.mjs",
+    "start": "node scripts/serve.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.63.0"
   }
 }
