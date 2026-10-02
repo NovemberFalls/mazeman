@@ -170,12 +170,12 @@ test('ghostTarget — scatter phase: each ghost targets its own corner', () => {
   strictEqual(ghostTarget(s, 'clyde').y, 1);
 });
 
-test('ghostTarget — eaten ghost targets house door (13,11)', () => {
+test('ghostTarget — eaten ghost targets house center (13,12)', () => {
   const s = makeChaseState();
   s.ghosts = s.ghosts.map(g => ({ ...g, tx: 15, ty: 16, mode: 'eaten' }));
   const target = ghostTarget(s, 'blinky');
   strictEqual(target.x, 13);
-  strictEqual(target.y, 11);
+  strictEqual(target.y, 12);
 });
 
 /* ================================================================== */

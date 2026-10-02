@@ -95,6 +95,11 @@ function canGoGhost(grid, maze, tx, ty, dir, mode) {
   if (n === null) return false;
   // '-' door: only passable for ghosts in house mode (leaving) or eaten mode (returning)
   if (grid[n.y][n.x] === '-' && mode !== 'house' && mode !== 'eaten') return false;
+  // 'G' tiles (ghost house interior): only allowed for house/eaten mode
+  if (grid[n.y][n.x] === 'G') {
+    if (mode === 'house' || mode === 'eaten') return true;
+    return false;
+  }
   return ghostTileOpen(grid, n.x, n.y);
 }
 
@@ -233,7 +238,7 @@ export function ghostTarget(state, ghostId) {
     return { x: 13, y: 10 };
   }
   if (mode === 'eaten') {
-    return { x: 13, y: 11 }; // house door — ghost passes through to enter
+    return { x: 13, y: 12 }; // house center — ghost passes through door to enter
   }
   if (mode === 'frightened') {
     return { x: pTx, y: pTy };
@@ -289,14 +294,21 @@ function frightTimerDuration(level) {
 
 /**
  * Pick open neighbours of (tx, ty) excluding reverse direction.
- * Returns all walkable directions minus reverse (unless allowReverse is true).
+ * Ghosts never reverse voluntarily — reverse is only allowed when
+ * no other direction is open (forced at dead end).
  */
-function getOpenDirs(grid, maze, tx, ty, dir, allowReverse, mode) {
+function getOpenDirs(grid, maze, tx, ty, dir, mode) {
   const reverse = dir ? REVERSE[dir] : null;
   const options = [];
   for (const d of ['left', 'right', 'up', 'down']) {
-    if (d === reverse && !allowReverse) continue;
+    if (d === reverse) continue; // never reverse voluntarily
     if (canGoGhost(grid, maze, tx, ty, d, mode)) options.push(d);
+  }
+  // If no option without reversing, allow reverse (forced at dead end)
+  if (options.length === 0 && dir) {
+    if (canGoGhost(grid, maze, tx, ty, reverse, mode)) {
+      options.push(reverse);
+    }
   }
   return options;
 }
@@ -313,13 +325,12 @@ function getOpenDirs(grid, maze, tx, ty, dir, allowReverse, mode) {
  */
 function moveGhost(grid, maze, g, remaining, target, rng, isFrightened) {
   const ghostMode = g.mode;
-  // Determine if ghost can reverse: frightened ghosts and house ghosts can
-  const canReverse = isFrightened || ghostMode === 'house' || ghostMode === 'eaten';
 
   while (remaining > 0) {
     // At tile centre? Pick new direction.
     if (g.ox === 0 && g.oy === 0) {
-      const openDirs = getOpenDirs(grid, maze, g.tx, g.ty, g.dir, canReverse, ghostMode);
+      // getOpenDirs always excludes reverse voluntarily; forced reverse only at dead end
+      const openDirs = getOpenDirs(grid, maze, g.tx, g.ty, g.dir, ghostMode);
 
       if (openDirs.length === 0) {
         return null; // stuck
@@ -327,10 +338,7 @@ function moveGhost(grid, maze, g, remaining, target, rng, isFrightened) {
 
       let chosen;
       if (isFrightened) {
-        // Frightened: pick random direction from openDirs
-        // Reverse is already excluded by getOpenDirs (canReverse is false for frightened)
-        // ...unless the ghost is in house/eaten mode and canReverse is true.
-        // We need to exclude reverse for frightened even when canReverse is true.
+        // Frightened: pick random direction, still excluding reverse unless forced
         const reverseDir = g.dir ? REVERSE[g.dir] : null;
         const nonReverseOptions = reverseDir
           ? openDirs.filter(d => d !== reverseDir)
@@ -550,6 +558,14 @@ export function step(state, input, dt) {
     }
   }
 
+  // Pre-move: transition any eaten ghosts already in the house to house mode
+  for (const g of gh) {
+    if (g.mode === 'eaten' && inGhostHouse(g.tx, g.ty) && !isDoor(g.tx, g.ty)) {
+      g.mode = 'house';
+      g.dir = null;
+    }
+  }
+
   // Move each active ghost
   let ghostEatScore = 0;
   for (const g of gh) {
@@ -579,12 +595,16 @@ export function step(state, input, dt) {
   for (const g of gh) {
     if (g.mode === 'eaten') continue;
 
-    // Tile-distance collision (within half tile = distSq < 0.25 means same tile)
-    const dx = e.tx - g.tx;
-    const dy = e.ty - g.ty;
+    // Use float positions for distance-based collision (within half tile)
+    const px = e.tx + e.ox / UNITS;
+    const py = e.ty + e.oy / UNITS;
+    const gx = g.tx + g.ox / UNITS;
+    const gy = g.ty + g.oy / UNITS;
+    const dx = px - gx;
+    const dy = py - gy;
     const distSq = dx * dx + dy * dy;
 
-    if (distSq < 0.25) { // same tile
+    if (distSq < 0.25) { // within half tile
       if (g.mode === 'frightened') {
         // Eat this ghost
         const points = 200 * Math.pow(2, combo);
@@ -691,15 +711,11 @@ export function step(state, input, dt) {
     }
   }
 
-  // Eaten ghost returning to house: transition to house mode when at door
+  // Eaten ghost returning to house: transition to house mode when inside (post-move)
   for (const g of gh) {
-    if (g.mode === 'eaten') {
-      const gx = Math.round(g.x !== undefined ? g.x : g.tx);
-      const gy = Math.round(g.y !== undefined ? g.y : g.ty);
-      if (inGhostHouse(gx, gy) && !isDoor(gx, gy)) {
-        g.mode = 'house';
-        g.dir = null;
-      }
+    if (g.mode === 'eaten' && inGhostHouse(g.tx, g.ty) && !isDoor(g.tx, g.ty)) {
+      g.mode = 'house';
+      g.dir = null;
     }
   }
 
