@@ -1,0 +1,13 @@
+{
+  "name": "mazeman",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "invariants": "node scripts/invariants.mjs",
+    "start": "node scripts/serve.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:play": "node scripts/smoke-play.mjs",
+    "showcase": "node scripts/showcase.mjs"
+  }
+}
