@@ -11,6 +11,7 @@
 import { startChrome } from './browser.mjs';
 import { resolve, join } from 'node:path';
 import { mkdir, stat, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 /* ── helpers ── */
@@ -69,7 +70,8 @@ async function main() {
     if (!hasMazeman) {
       console.log('  ABORT: window.__mazeman never appeared.');
       try { await browser.screenshot(join(tmpDir, 'fail.png')); } catch {}
-      browser.close();
+      await browser.close();
+      browser = null;
       process.exit(1);
     }
 
@@ -320,7 +322,18 @@ async function main() {
     console.log(`\n${passed} passed, ${failed} failed`);
   } finally {
     clearTimeout(timer);
-    if (browser) { try { await browser.close(); } catch {} }
+    if (browser) {
+      try {
+        const profilePath = await browser.close();
+        if (profilePath && existsSync(profilePath)) {
+          console.log(`  FAIL: temp profile folder not removed — ${profilePath}`);
+          failed++;
+        }
+      } catch (e) {
+        console.error('[smoke] close failed:', e.message);
+      }
+      browser = null;
+    }
     if (tmpDir) { try { await rm(tmpDir, { recursive: true, force: true }); } catch {} }
     process.exit(failed > 0 ? 1 : 0);
   }

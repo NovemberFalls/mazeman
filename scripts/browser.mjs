@@ -169,9 +169,6 @@ export async function startChrome() {
   const browserPath = findBrowser();
   const userDataDir = await mkdtemp(join(tmpdir(), 'mazeman-chrome-'));
 
-  /* Find a truly free debug port */
-  const debugPort = await findFreePort('127.0.0.1');
-
   const browserProc = spawn(browserPath, [
     '--headless=new',
     '--no-first-run',
@@ -192,10 +189,53 @@ export async function startChrome() {
     '--disable-breakpad',
     '--disable-crash-reporter',
     `--user-data-dir=${userDataDir}`,
-    `--remote-debugging-port=${debugPort}`,
+    '--remote-debugging-port=0',
     '--remote-debugging-address=127.0.0.1',
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
+
+  /* Wait for DevToolsActivePort file or stderr "DevTools listening on" line */
+  const devtoolsActivePortPath = join(userDataDir, 'DevToolsActivePort');
+  let debugPort = 0;
+  let stderrPort = null;
+
+  const stderrChunks = [];
+  browserProc.stderr.on('data', chunk => {
+    stderrChunks.push(chunk);
+    const t = chunk.toString();
+    /* Capture the DevTools listening line */
+    const match = t.match(/DevTools listening on ws:\/\/[^\:]+\:(\d+)\//);
+    if (match && !stderrPort) {
+      stderrPort = parseInt(match[1], 10);
+    }
+    if (t.includes('DevTools') || t.includes('ERROR') || t.includes('error')) {
+      console.error('[browser stderr]', t.trim().substring(0, 200));
+    }
+  });
+
+  /* Wait for either the file or stderr port */
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 250));
+    if (stderrPort) {
+      debugPort = stderrPort;
+      break;
+    }
+    try {
+      if (existsSync(devtoolsActivePortPath)) {
+        const lines = (await readFile(devtoolsActivePortPath, 'utf-8')).split('\n');
+        const url = lines.find(l => l.startsWith('http'));
+        if (url) {
+          debugPort = parseInt(new URL(url).port, 10);
+          break;
+        }
+      }
+    } catch {}
+  }
+
+  if (debugPort === 0) {
+    debugPort = 9222;
+    console.warn('[browser] DevToolsActivePort not found, using fallback port 9222');
+  }
 
   browserProc.stderr.on('data', chunk => {
     const t = chunk.toString();
@@ -336,9 +376,42 @@ export async function startChrome() {
 
   async function close() {
     try { pageWs?.close(); } catch {}
-    try { browserProc.kill(); } catch {}
+    if (browserProc) {
+      /* Kill the browser process */
+      try { browserProc.kill(); } catch {}
+
+      /* Wait for the process to actually exit (file handles released) */
+      let exited = false;
+      const exitPromise = new Promise(resolve => {
+        browserProc.on('exit', () => { exited = true; resolve(); });
+      });
+      const killed = await (async () => {
+        await new Promise(r => setTimeout(r, 3000));
+        if (exited) return false;
+        /* Fallback: on Windows, force-kill the process tree */
+        if (process.platform === 'win32') {
+          try { await import('node:child_process').then(cp => cp.execSync(`taskkill /T /F /PID ${browserProc.pid}`, { stdio: 'ignore' })); } catch {}
+          await new Promise(r => setTimeout(r, 2000));
+        } else {
+          await new Promise(r => setTimeout(r, 2000));
+        }
+        return true;
+      })();
+      if (killed) {
+        try { browserProc.kill('SIGKILL'); } catch {}
+      }
+    }
     try { staticServer.close(); } catch {}
-    try { await rm(userDataDir, { recursive: true, force: true }); } catch {}
+
+    /* Remove temp profile with retries (files may still be locked briefly) */
+    if (userDataDir) {
+      let attempts = 0;
+      while (attempts < 10) {
+        try { await rm(userDataDir, { recursive: true, force: true }); break; }
+        catch { attempts++; await new Promise(r => setTimeout(r, 200)); }
+      }
+    }
+    return userDataDir;
   }
 
   return { open, evaluate, screenshot, collectedErrors, close };
@@ -346,6 +419,17 @@ export async function startChrome() {
 
 async function cleanup(staticServer, browserProc, userDataDir) {
   try { staticServer.close(); } catch {}
-  try { browserProc.kill(); } catch {}
-  try { await rm(userDataDir, { recursive: true, force: true }); } catch {}
+  if (browserProc) {
+    try { browserProc.kill(); } catch {}
+    /* Wait for exit to release file handles */
+    await new Promise(r => browserProc.on('exit', r));
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  if (userDataDir) {
+    let attempts = 0;
+    while (attempts < 10) {
+      try { await rm(userDataDir, { recursive: true, force: true }); break; }
+      catch { attempts++; await new Promise(r => setTimeout(r, 200)); }
+    }
+  }
 }

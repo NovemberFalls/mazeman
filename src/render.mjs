@@ -128,26 +128,26 @@ export function createRenderer(container) {
   /* Position helper: x=col (0..27), z=row (0..30), y=height */
   function pos(x, y, z) { _p.set(x + 0.5, y, z + 0.5); }
 
-  /* ── build thin edge lines for the top face of every wall tile ── */
-  function buildEdgeLines(wallPositions) {
-    /* Each wall tile contributes 4 top-face edge segments.
-       Inset by 0.03 from corners to avoid overlap at junctions. */
+  /* ── build thin edge lines for the top face of wall tiles that border non-wall ── */
+  function buildEdgeLines(wallPositions, grid, W, H) {
+    /* Only draw edges where a wall tile borders a non-wall tile (or the grid boundary).
+       Inset by 0.03 from corners to avoid segment overlap at junctions. */
     const inset = 0.03;
     const pts = [];
     for (const [col, row] of wallPositions) {
-      const cx = col + 0.5;  // centre of tile
+      const cx = col + 0.5;
       const cz = row + 0.5;
       const y  = WALL_H;
-      const lo = inset;      // low (near tile start)
-      const hi = 1 - inset;  // high (near tile end)
-      // North edge (z = row + lo): east→west
-      pts.push(cx + hi, y, cz + lo,  cx - hi, y, cz + lo);
-      // South edge (z = row + hi): east→west
-      pts.push(cx + hi, y, cz + hi,  cx - hi, y, cz + hi);
-      // East edge (x = col + hi): south→north
-      pts.push(cx + hi, y, cz + hi,  cx + hi, y, cz - lo);
-      // West edge (x = col - hi): south→north
-      pts.push(cx - hi, y, cz + hi,  cx - hi, y, cz - lo);
+      const lo = inset;
+      const hi = 1 - inset;
+      const isN = (row === 0) || (grid[row - 1]?.[col] !== '#');
+      const isS = (row === H - 1) || (grid[row + 1]?.[col] !== '#');
+      const isE = (col === W - 1) || (grid[row]?.[col + 1] !== '#');
+      const isW = (col === 0) || (grid[row]?.[col - 1] !== '#');
+      if (isN) { pts.push(cx + hi, y, cz + lo,  cx - hi, y, cz + lo); }
+      if (isS) { pts.push(cx + hi, y, cz + hi,  cx - hi, y, cz + hi); }
+      if (isE) { pts.push(cx + hi, y, cz + hi,  cx + hi, y, cz - lo); }
+      if (isW) { pts.push(cx - hi, y, cz + hi,  cx - hi, y, cz - lo); }
     }
     const buf = new Float32Array(pts);
     const geo = new THREE.BufferGeometry();
@@ -191,9 +191,9 @@ export function createRenderer(container) {
       wallMesh.instanceMatrix.needsUpdate = true;
     }
 
-    /* ── thin glowing edge lines on top of walls ── */
+    /* ── thin glowing edge lines on top of walls (boundary only) ── */
     if (wc > 0) {
-      edgeLines = buildEdgeLines(wallPositions);
+      edgeLines = buildEdgeLines(wallPositions, grid, W, H);
       levelGroup.add(edgeLines);
     }
 
