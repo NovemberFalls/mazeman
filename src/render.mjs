@@ -554,15 +554,10 @@ export function createRenderer(container, cameraMode) {
       return;
     }
 
-    // Chase camera
-    const dir = pm.dir || 'down';
-    let behindX = 0, behindZ = 0;
-    switch (dir) {
-      case 'right': behindX = -CHASE_BEHIND; break;
-      case 'left':  behindX = CHASE_BEHIND;  break;
-      case 'up':    behindZ = CHASE_BEHIND;  break;
-      case 'down':  behindZ = -CHASE_BEHIND; break;
-    }
+    // Chase camera: always on the south side (+z) of Pac-Man, never rotating, so the
+    // arrow keys always match the screen (up = away from the camera, right = right).
+    // A camera that swung behind Pac-Man's heading made the controls feel inverted.
+    const behindX = 0, behindZ = CHASE_BEHIND;
 
     let targetX = wx + behindX;
     let targetZ = wz + behindZ;
