@@ -74,4 +74,6 @@ npm run showcase
 
 Produces `showcase/seed-*.png`, `showcase/chase-7.png`, `showcase/invariants.txt`, and `showcase/README.md`.
 
+See the full gallery and invariant report in [showcase/README.md](showcase/README.md).
+
 ![Seed 7](showcase/seed-7.png)
