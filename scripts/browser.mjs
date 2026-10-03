@@ -176,10 +176,11 @@ export async function startChrome() {
     '--headless=new',
     '--no-first-run',
     '--no-default-browser-check',
-    '--disable-gpu-compositing',
     '--no-sandbox',
+    '--disable-gpu-compositing',
     '--use-gl=egl',
-    '--enable-features=WebGPU',
+    '--enable-unsafe-swiftshader',
+    '--ignore-gpu-blocklist',
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
@@ -245,9 +246,9 @@ export async function startChrome() {
 
     if (msg.method === 'Runtime.consoleAPICalled') {
       const type = msg.params?.type;
-      if (type === 'error' || type === 'warning' || type === 'log') {
+      if (type === 'error') {
         const texts = (msg.params?.args || []).map(a => a.value ?? String(a));
-        consoleErrors.push(`${type}: ${texts.join(' ')}`);
+        consoleErrors.push(texts.join(' '));
       }
     }
     if (msg.method === 'Runtime.exceptionThrown') {
@@ -319,19 +320,13 @@ export async function startChrome() {
 
   async function screenshot(filePath) {
     const fs = await import('node:fs');
-    // Use canvas.toDataURL to get the actual rendered content
-    const result = await cdpSend(pageWs, 'Runtime.evaluate', {
-      expression: '(function(){try{var c=document.querySelector("canvas");if(!c)return null;var d=c.toDataURL("image/png");return d.substring(d.indexOf(",")+1)}catch(e){return null}})()',
-      returnByValue: true,
+    /* Capture the page via CDP Page.captureScreenshot with fromSurface
+       to get the actual GPU/WebGL framebuffer content, not the DOM layer. */
+    const result = await cdpSend(pageWs, 'Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
     });
-    const base64Data = result?.result?.value;
-    if (base64Data) {
-      fs.writeFileSync(filePath, Buffer.from(base64Data, 'base64'));
-    } else {
-      // Fallback: use Page.captureScreenshot
-      const sr = await cdpSend(pageWs, 'Page.captureScreenshot', { format: 'png' });
-      fs.writeFileSync(filePath, Buffer.from(sr.data, 'base64'));
-    }
+    fs.writeFileSync(filePath, Buffer.from(result.data, 'base64'));
   }
 
   function collectedErrors() {

@@ -5,12 +5,8 @@
  *
  * - sync reads state and updates/draws the scene; never mutates state, contains no game rules.
  * - Rebuilds level meshes when state.maze.seed changes.
- * - Walls: InstancedMesh of boxes, MeshStandardMaterial under ambient + directional light, with emissive glow.
- * - Floor: dark plane.
- * - Pellets: InstancedMesh of small spheres at '.' positions, hidden when eaten.
- * - Power pellets: InstancedMesh of larger spheres, emissive that pulses over time.
- * - Ghost house: InstancedMesh of dark boxes for 'G' tiles.
- * - Door: small cylinders at '-' positions with pink emissive.
+ * - Walls, ghost house, and doors come from state.maze.grid (static layout).
+ * - Pellets and power pellets come from state.grid (live grid — eaten pellets become ' ').
  * - Fixed tilted perspective camera framing the whole maze.
  * - Handles window resize.
  */
@@ -91,9 +87,13 @@ export function createRenderer(container) {
   let doorMeshes     = [];     // individual Meshes
   let prevSeed       = null;
 
-  /* pellet → grid mapping */
-  let pelletGridKey = new Map();   // "x,y" → index in pelletMesh
-  let powerGridKey  = new Map();
+  /* cached positions for pellets and power pellets (x, y, z) ── */
+  let pelletPositions  = [];
+  let powerPositions   = [];
+
+  /* pellet count from live grid (for change detection) */
+  let prevPelletCount  = null;
+  let prevPowerCount   = null;
 
   /* ── helpers ── */
   function clearLevel() {
@@ -107,23 +107,24 @@ export function createRenderer(container) {
     clear(powerMesh); clear(ghMesh);   clear(doorMeshes);
     wallMesh = rimMesh = pelletMesh = powerMesh = ghMesh = null;
     doorMeshes = [];
-    pelletGridKey.clear();
-    powerGridKey.clear();
+    pelletPositions = [];
+    powerPositions = [];
+    prevPelletCount = prevPowerCount = null;
     prevSeed = null;
   }
 
   /* Position helper: x=col (0..27), z=row (0..30), y=height */
   function pos(x, y, z) { _p.set(x + 0.5, y, z + 0.5); }
 
-  /* ── rebuild: called when seed changes ── */
+  /* ── rebuild static layout from state.maze.grid ── */
   function rebuild(state) {
     const grid = state.maze.grid;
-    const W = state.maze.width;  // 28
-    const H = state.maze.height; // 31
+    const W = state.maze.width;
+    const H = state.maze.height;
 
     clearLevel();
 
-    /* count */
+    /* ── static layout (maze grid) ── */
     let wc = 0, gc = 0;
     for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++) {
@@ -134,52 +135,26 @@ export function createRenderer(container) {
     if (wc > 0) {
       wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, wc);
       rimMesh  = new THREE.InstancedMesh(wallRimGeo, rimMat, wc);
+      scene.add(wallMesh);
+      scene.add(rimMesh);
     }
     if (gc > 0) {
       ghMesh = new THREE.InstancedMesh(ghGeo, ghMat, gc);
+      scene.add(ghMesh);
     }
 
-    /* pellets & power pellets (count first) */
-    let pc = 0, poc = 0;
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) {
-        if (grid[y][x] === '.') pc++;
-        else if (grid[y][x] === 'o') poc++;
-      }
-
-    if (pc > 0) pelletMesh = new THREE.InstancedMesh(pelletGeo, pelletMat, pc);
-    if (poc > 0) powerMesh  = new THREE.InstancedMesh(powerGeo,  powerMat, poc);
-
-    /* door count */
-    let dc = 0;
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) if (grid[y][x] === '-') dc++;
-
-    /* second pass: place instances */
-    let wi = 0, gi = 0, pi = 0, poi = 0, di = 0;
-
+    let wi = 0, gi = 0;
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         const ch = grid[y][x];
-        pos(x, 0, y);
-        _m.compose(_p, THREE.Quaternion.IDENTITY, _p.set(1, 1, 1)); // identity matrix
-
         if (ch === '#') {
           pos(x, WALL_H / 2, y);
-          wallMesh.setMatrixAt(wi, _m.compose(_p, THREE.Quaternion.IDENTITY, _p.set(1, 1, 1)));
+          wallMesh.setMatrixAt(wi, _m.makeTranslation(_p.x, _p.y, _p.z));
           pos(x, WALL_E_Y + RIM_H / 2, y);
-          rimMesh.setMatrixAt(wi++, _m.compose(_p, THREE.Quaternion.IDENTITY, _p.set(1, 1, 1)));
+          rimMesh.setMatrixAt(wi++, _m.makeTranslation(_p.x, _p.y, _p.z));
         } else if (ch === 'G') {
           pos(x, (WALL_H - 0.05) / 2, y);
-          ghMesh.setMatrixAt(gi++, _m.compose(_p, THREE.Quaternion.IDENTITY, _p.set(1, 1, 1)));
-        } else if (ch === '.') {
-          pelletGridKey.set(`${x},${y}`, pi);
-          pos(x, PELLET_Y, y);
-          pelletMesh.setMatrixAt(pi++, _m.compose(_p, THREE.Quaternion.IDENTITY, _p.set(1, 1, 1)));
-        } else if (ch === 'o') {
-          powerGridKey.set(`${x},${y}`, poi);
-          pos(x, POWER_Y, y);
-          powerMesh.setMatrixAt(poi++, _m.compose(_p, THREE.Quaternion.IDENTITY, _p.set(1, 1, 1)));
+          ghMesh.setMatrixAt(gi++, _m.makeTranslation(_p.x, _p.y, _p.z));
         } else if (ch === '-') {
           const dm = new THREE.Mesh(doorGeo, doorMat);
           pos(x, (WALL_H + 0.15) / 2, y);
@@ -189,97 +164,128 @@ export function createRenderer(container) {
         }
       }
     }
-
     wallMesh?.instanceMatrix.needsUpdate && (wallMesh.instanceMatrix.needsUpdate = true);
     rimMesh?.instanceMatrix.needsUpdate && (rimMesh.instanceMatrix.needsUpdate = true);
     ghMesh?.instanceMatrix.needsUpdate  && (ghMesh.instanceMatrix.needsUpdate = true);
+
+    /* ── pellets from LIVE grid (state.grid) ── */
+    const liveGrid = state.grid;
+    let pc = 0, poc = 0;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (liveGrid[y][x] === '.') pc++;
+        else if (liveGrid[y][x] === 'o') poc++;
+      }
+    }
+
+    if (pc > 0) {
+      pelletMesh = new THREE.InstancedMesh(pelletGeo, pelletMat, pc);
+      pelletPositions = [];
+      scene.add(pelletMesh);
+    } else {
+      pelletMesh = null;
+      pelletPositions = [];
+    }
+    if (poc > 0) {
+      powerMesh = new THREE.InstancedMesh(powerGeo, powerMat, poc);
+      powerPositions = [];
+      scene.add(powerMesh);
+    } else {
+      powerMesh = null;
+      powerPositions = [];
+    }
+
+    let pi = 0, poi = 0;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const ch = liveGrid[y][x];
+        if (ch === '.') {
+          pos(x, PELLET_Y, y);
+          pelletMesh.setMatrixAt(pi, _m.makeTranslation(_p.x, _p.y, _p.z));
+          pelletPositions.push([_p.x, _p.y, _p.z]);
+          pi++;
+        } else if (ch === 'o') {
+          pos(x, POWER_Y, y);
+          powerMesh.setMatrixAt(poi, _m.makeTranslation(_p.x, _p.y, _p.z));
+          powerPositions.push([_p.x, _p.y, _p.z]);
+          poi++;
+        }
+      }
+    }
     pelletMesh?.instanceMatrix.needsUpdate && (pelletMesh.instanceMatrix.needsUpdate = true);
     powerMesh?.instanceMatrix.needsUpdate && (powerMesh.instanceMatrix.needsUpdate = true);
 
-    prevSeed = state.maze.seed;
+    prevPelletCount = pc;
+    prevPowerCount  = poc;
+    prevSeed        = state.maze.seed;
   }
 
-  /* ── update pellet visibility for same-seed changes (eaten pellets) ── */
+  /* ── update pellet visibility for same-seed changes ── */
   function updatePellets(state) {
-    const grid = state.maze.grid;
+    const grid = state.grid;
     const W = state.maze.width, H = state.maze.height;
 
-    /* check pellets */
-    if (pelletMesh) {
-      /* We need to find which pellets were eaten since last sync.
-         Strategy: rebuild pellet mapping from the *current* grid and compare.
-         For simplicity in the "same-seed" path we just rebuild pellet instances. */
-      rebuildPellets(state, true);
-    }
-    if (powerMesh) {
-      rebuildPellets(state, false);
-    }
-  }
-
-  function rebuildPellets(state, isDot) {
-    const grid = state.maze.grid;
-    const W = state.maze.width, H = state.maze.height;
-    const mesh  = isDot ? pelletMesh : powerMesh;
-    const keyMap = isDot ? pelletGridKey : powerGridKey;
-    const r     = isDot ? PELLET_R : POWER_R;
-    const yOff  = isDot ? PELLET_Y : POWER_Y;
-
-    if (!mesh) return;
-
-    /* Count current instances needed */
-    let cnt = 0;
-    const oldKeys = Array.from(keyMap.keys());
-    const newKeyIndices = new Map(); // "x,y" → new index
-
+    /* Count current instances needed from live grid */
+    let pc = 0, poc = 0;
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
-        const ch = isDot ? grid[y][x] === '.' : grid[y][x] === 'o';
-        if (!ch) continue;
-        newKeyIndices.set(`${x},${y}`, cnt);
-        cnt++;
+        if (grid[y][x] === '.') pc++;
+        else if (grid[y][x] === 'o') poc++;
       }
     }
 
-    /* If count differs, rebuild the InstancedMesh */
-    if (cnt !== mesh.count) {
-      const newMesh = new THREE.InstancedMesh(isDot ? pelletGeo : powerGeo, isDot ? pelletMat : powerMat, cnt);
-      meshCount: for (let y = 0; y < H; y++) {
+    /* Rebuild pellet mesh if count changed */
+    if (pc !== prevPelletCount) {
+      /* Dispose old pellet mesh */
+      if (pelletMesh) { scene.remove(pelletMesh); pelletMesh.dispose(); }
+      prevPelletCount = pc;
+      if (pc > 0) {
+        pelletMesh = new THREE.InstancedMesh(pelletGeo, pelletMat, pc);
+        pelletPositions = [];
+        scene.add(pelletMesh);
+      } else {
+        pelletMesh = null;
+        pelletPositions = [];
+      }
+      let pi = 0;
+      for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
-          const ch = isDot ? grid[y][x] === '.' : grid[y][x] === 'o';
-          if (!ch) continue;
-          pos(x, yOff, y);
-          const mat = new THREE.Matrix4().compose(_p, THREE.Quaternion.IDENTITY, _p.set(1, 1, 1));
-          newMesh.setMatrixAt(newKeyIndices.get(`${x},${y}`), mat);
+          if (grid[y][x] === '.') {
+            pos(x, PELLET_Y, y);
+            pelletMesh.setMatrixAt(pi, _m.makeTranslation(_p.x, _p.y, _p.z));
+            pelletPositions.push([_p.x, _p.y, _p.z]);
+            pi++;
+          }
         }
       }
-      newMesh.instanceMatrix.needsUpdate = true;
-      scene.remove(mesh); mesh.dispose();
-      scene.add(newMesh);
-      if (isDot) { pelletMesh = newMesh; pelletGridKey = newKeyIndices; }
-      else { powerMesh = newMesh; powerGridKey = newKeyIndices; }
-      return;
+      pelletMesh.instanceMatrix.needsUpdate = true;
     }
 
-    /* Same count — just update visibility of changed pellets.
-       For eaten pellets, set scale to 0. For eaten, set scale to 1.
-       To keep it simple: rebuild all matrices each frame. */
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const key = `${x},${y}`;
-        const ch = isDot ? grid[y][x] === '.' : grid[y][x] === 'o';
-        if (!keyMap.has(key)) continue;
-        const idx = keyMap.get(key);
-        if (ch) {
-          pos(x, yOff, y);
-          mesh.setMatrixAt(idx, _m.compose(_p, THREE.Quaternion.IDENTITY, _p.set(1, 1, 1)));
-        } else {
-          /* hide: zero scale via matrix */
-          pos(x, yOff, y);
-          mesh.setMatrixAt(idx, _m.compose(_p, THREE.Quaternion.IDENTITY, _p.set(0, 0, 0)));
+    /* Rebuild power pellet mesh if count changed */
+    if (poc !== prevPowerCount) {
+      if (powerMesh) { scene.remove(powerMesh); powerMesh.dispose(); }
+      prevPowerCount = poc;
+      if (poc > 0) {
+        powerMesh = new THREE.InstancedMesh(powerGeo, powerMat, poc);
+        powerPositions = [];
+        scene.add(powerMesh);
+      } else {
+        powerMesh = null;
+        powerPositions = [];
+      }
+      let poi = 0;
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          if (grid[y][x] === 'o') {
+            pos(x, POWER_Y, y);
+            powerMesh.setMatrixAt(poi, _m.makeTranslation(_p.x, _p.y, _p.z));
+            powerPositions.push([_p.x, _p.y, _p.z]);
+            poi++;
+          }
         }
       }
+      powerMesh.instanceMatrix.needsUpdate = true;
     }
-    mesh.instanceMatrix.needsUpdate = true;
   }
 
   /* ── public API ── */
@@ -290,27 +296,22 @@ export function createRenderer(container) {
       updatePellets(state);
     }
 
-    /* Power pellet pulse */
+    /* Power pellet pulse — use cached positions, no decompose */
     if (powerMesh && powerMesh.count > 0) {
       const pulse = 1.0 + 0.45 * Math.sin(timeSeconds * 4.0);
       for (let i = 0; i < powerMesh.count; i++) {
-        /* Read current matrix */
-        powerMesh.getMatrixAt(i, _m);
-        const pos2 = new THREE.Vector3();
-        const qua2 = new THREE.Quaternion();
-        const scl  = new THREE.Vector3();
-        _m.decompose(pos2, qua2, scl);
-        scl.set(pulse, pulse, pulse);
-        _m.compose(pos2, qua2, scl);
+        const p = powerPositions[i];
+        _m.makeTranslation(p[0], p[1] * pulse, p[2]);
         powerMesh.setMatrixAt(i, _m);
       }
       powerMesh.instanceMatrix.needsUpdate = true;
-      /* Also pulse emissive intensity */
       powerMat.emissiveIntensity = 0.5 + 0.5 * Math.sin(timeSeconds * 4.0);
     }
 
     renderer.render(scene, camera);
   }
+
+  let stateRef = null;
 
   function describe() {
     return {
@@ -333,9 +334,6 @@ export function createRenderer(container) {
     renderer.setSize(w, h);
   }
   window.addEventListener('resize', onResize);
-
-  /* ── state reference (set by main) ── */
-  let stateRef = null;
 
   return {
     sync(state, timeSeconds) { stateRef = state; sync(state, timeSeconds); },
