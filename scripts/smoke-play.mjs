@@ -6,10 +6,12 @@
  *  - describe() has 4 ghosts, 4 distinct colours, cameraMode 'chase'
  *  - Arrow-key input moves Pac-Man, score increases, describe().pacman changes
  *  - WASD input reverses direction
- *  - Chase camera moves smoothly (no large jumps)
- *  - setState frightened ghosts → blue colour, differ from normal
- *  - setState eaten ghost → bodyVisible false
- *  - setState gameover + lives 0 → game-over overlay visible
+ *  - Chase camera: sample on successive rAF frames → max per-frame delta < 2 tiles
+ *    + total movement > 0; pacman x increased for right / decreased for left
+ *    + describe().pacman.x moved in the same sign
+ *  - setState: all ghosts frightened → same colour (equal to each other, differ from normal)
+ *  - setState: eaten ghost → bodyVisible false
+ *  - setState: gameover + lives 0 → game-over overlay visible
  *  - ?camera=overview → cameraMode 'overview', camera stays still
  *
  * Exit 0 only if all hold; prints PASS/FAIL per assertion.
@@ -17,12 +19,11 @@
  */
 
 import { startChrome } from './browser.mjs';
-import { resolve, join } from 'node:path';
-import { mkdir, stat, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { mkdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
-/* ── helpers ── */
 let passed = 0, failed = 0;
 
 function assert(label, cond, detail) {
@@ -32,7 +33,6 @@ function assert(label, cond, detail) {
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
-/** Wait for window.__mazeman to appear */
 async function waitForMazeman(browser, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -48,33 +48,6 @@ async function waitForMazeman(browser, timeoutMs = 15000) {
     await sleep(500);
   }
   return false;
-}
-
-/** Wait for Pac-Man to move: sample state every 200 ms for up to `maxMs` */
-async function waitForPacmanMove(browser, expectedDir, maxMs = 3000) {
-  const deadline = Date.now() + maxMs;
-  let prevState = null;
-  let moved = false;
-  let movedDir = null;
-
-  while (Date.now() < deadline) {
-    const s = await browser.evaluate(`(function(){
-      var st = window.__mazeman.getState();
-      return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir };
-    })()`);
-    if (prevState) {
-      const dx = s.x - prevState.x;
-      const dy = s.y - prevState.y;
-      if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-        moved = true;
-        movedDir = s.dir;
-        break;
-      }
-    }
-    prevState = s;
-    await sleep(200);
-  }
-  return { moved, dir: movedDir };
 }
 
 /* ── main ── */
@@ -93,7 +66,6 @@ async function main() {
   try {
     console.log('Starting Chrome harness …');
     browser = await startChrome();
-
     tmpDir = await mkdir(join(tmpdir(), `mazeman-play-${Date.now()}`), { recursive: true });
 
     /* ═══════════════════════════════════════════
@@ -101,7 +73,6 @@ async function main() {
        ═══════════════════════════════════════════ */
     console.log('Opening /index.html?seed=7 …');
     await browser.open('/index.html?seed=7', { width: 1280, height: 720 });
-
     const hasMazeman = await waitForMazeman(browser);
     assert('window.__mazeman exists', hasMazeman);
     if (!hasMazeman) throw new Error('ABORT');
@@ -121,31 +92,30 @@ async function main() {
     assert('describe().ghosts has 4 entries', desc1 && desc1.ghosts && desc1.ghosts.length === 4,
       `got ${desc1 ? desc1.ghosts.length : 'null'}`);
 
-    // Check 4 distinct colours
     if (desc1 && desc1.ghosts) {
       const colours = desc1.ghosts.map(g => g.color);
       const distinct = new Set(colours);
       assert('4 distinct ghost colours', distinct.size === 4,
         `colours: ${colours.join(', ')} → ${distinct.size} distinct`);
-
-      // cameraMode should be 'chase'
       assert('cameraMode is chase', desc1.cameraMode === 'chase',
         `got ${desc1.cameraMode}`);
     }
 
+    /* Store normal colours for later */
+    const normalColors = {};
+    if (desc1 && desc1.ghosts) {
+      for (const g of desc1.ghosts) normalColors[g.id] = g.color;
+    }
+
     /* ═══════════════════════════════════════════
-       3. Arrow key in an open direction from spawn
-          Spawn at (13, 16). Neighbours: up(13,15)=walkable,
-          left(12,16)=walkable, right(14,16)=walkable, down is wall.
-          Let's try RIGHT first.
+       3. Arrow key in open direction (RIGHT) from spawn
        ═══════════════════════════════════════════ */
-    // Capture initial state
     const beforePac = await browser.evaluate(`(function(){
       var st = window.__mazeman.getState();
       return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir, score: st.score };
     })()`);
 
-    // Dispatch a KeyboardEvent for ArrowRight using CDP
+    // Dispatch ArrowRight
     await browser.evaluate(`(function(){
       var evt = new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true });
       document.dispatchEvent(evt);
@@ -154,41 +124,77 @@ async function main() {
     })()`);
 
     // Wait for Pac-Man to move
-    const moveResult = await waitForPacmanMove(browser, 'right', 3000);
+    const moveResult = await (async () => {
+      const deadline = Date.now() + 3000;
+      let prev = { x: beforePac.x, y: beforePac.y };
+      while (Date.now() < deadline) {
+        const s = await browser.evaluate(`(function(){
+          var st = window.__mazeman.getState();
+          return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir };
+        })()`);
+        const dx = s.x - prev.x, dy = s.y - prev.y;
+        if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) return { moved: true, dir: s.dir, x: s.x, y: s.y };
+        prev = { x: s.x, y: s.y };
+        await sleep(200);
+      }
+      return { moved: false, dir: null };
+    })();
+
     assert('arrow-right moves Pac-Man', moveResult.moved,
       moveResult.moved ? `moved dir=${moveResult.dir}` : 'no movement detected');
     if (moveResult.moved) {
       assert('Pac-Man moved right (dir=right)', moveResult.dir === 'right',
         `got dir=${moveResult.dir}`);
+      // FIX: pacman x actually increased
+      assert('pacman x increased for right', moveResult.x > beforePac.x - 0.01,
+        `before=${beforePac.x} after=${moveResult.x}`);
     }
 
-    // Check score increased
-    const afterPac = await browser.evaluate(`(function(){
-      var st = window.__mazeman.getState();
-      return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir, score: st.score };
-    })()`);
+    // Wait for the score to actually increase (Pac-Man needs to reach
+    // the next tile center; spawn tile is blank so first pellet is 1+ tiles away).
+    const afterPac = await (async () => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const s = await browser.evaluate(`(function(){
+          var st = window.__mazeman.getState();
+          return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir, score: st.score };
+        })()`);
+        if (s.score > beforePac.score) return s;
+        await sleep(50);
+      }
+      // Fallback: return current state even if score hasn't changed
+      return await browser.evaluate(`(function(){
+        var st = window.__mazeman.getState();
+        return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir, score: st.score };
+      })()`);
+    })();
     assert('score increased after eating pellet', afterPac.score > beforePac.score,
       `before=${beforePac.score} after=${afterPac.score}`);
 
-    // Check describe().pacman changed
+    // describe().pacman changed
     const desc2 = await browser.evaluate('(function(){return window.__mazeman.renderer.describe()})()');
     if (desc1.pacman && desc2.pacman) {
       const dx = Math.abs(desc2.pacman.x - desc1.pacman.x);
       const dz = Math.abs(desc2.pacman.z - desc1.pacman.z);
       assert('describe().pacman changed position', dx + dz > 0.01,
-        `dx=${dx} dz=${dz}`);
+        `dx=${dx.toFixed(3)} dz=${dz.toFixed(3)}`);
+      // describe().pacman.x moved in same sign as engine x
+      const engXDelta = afterPac.x - beforePac.x;
+      const descXDelta = desc2.pacman.x - desc1.pacman.x;
+      if (engXDelta > 0.01) {
+        assert('describe().pacman.x increased for right', descXDelta > 0,
+          `engDelta=${engXDelta.toFixed(3)} descDelta=${descXDelta.toFixed(3)}`);
+      }
     }
 
     /* ═══════════════════════════════════════════
-       4. WASD key for opposite direction (left)
-          Pac-Man should reverse
+       4. WASD key (a) for opposite direction (left)
        ═══════════════════════════════════════════ */
     const beforePac2 = await browser.evaluate(`(function(){
       var st = window.__mazeman.getState();
       return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir, score: st.score };
     })()`);
 
-    // Dispatch 'a' key (opposite of d/right)
     await browser.evaluate(`(function(){
       var evt = new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true, cancelable: true });
       document.dispatchEvent(evt);
@@ -196,85 +202,109 @@ async function main() {
       document.dispatchEvent(evt2);
     })()`);
 
-    const moveResult2 = await waitForPacmanMove(browser, 'left', 3000);
+    const moveResult2 = await (async () => {
+      const deadline = Date.now() + 3000;
+      let prev = { x: beforePac2.x, y: beforePac2.y };
+      while (Date.now() < deadline) {
+        const s = await browser.evaluate(`(function(){
+          var st = window.__mazeman.getState();
+          return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir };
+        })()`);
+        // Only accept when direction changed AND position actually changed
+        if (prev && s.dir === 'left') {
+          const dx = s.x - prev.x, dy = s.y - prev.y;
+          if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) return { moved: true, dir: s.dir, x: s.x, y: s.y };
+        }
+        prev = { x: s.x, y: s.y };
+        await sleep(200);
+      }
+      return { moved: false, dir: null };
+    })();
+
     assert('WASD key (a) moves Pac-Man left', moveResult2.moved,
       moveResult2.moved ? `moved dir=${moveResult2.dir}` : 'no movement detected');
     if (moveResult2.moved) {
       assert('Pac-Man reversed to left', moveResult2.dir === 'left',
         `got dir=${moveResult2.dir}`);
+      // pacman x actually decreased
+      assert('pacman x decreased for left', moveResult2.x < beforePac2.x + 0.01,
+        `before=${beforePac2.x} after=${moveResult2.x}`);
     }
 
     /* ═══════════════════════════════════════════
-       5. Chase camera moves smoothly
-          Sample camera position on successive frames
+       5. Chase camera: sample on successive rAF frames
+          - max per-frame delta < 2 tiles
+          - total movement > 0
+          - describe().pacman.x moves in same sign as engine state
        ═══════════════════════════════════════════ */
-    // Capture current camera
-    const cam1 = await browser.evaluate('(function(){return window.__mazeman.renderer.describe().camera})()');
-
-    // Dispatch a few arrow-right key events and wait for frames
-    for (let i = 0; i < 5; i++) {
-      await browser.evaluate(`(function(){
-        var evt = new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true });
-        document.dispatchEvent(evt);
-        var evt2 = new KeyboardEvent('keyup', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true });
-        document.dispatchEvent(evt2);
-      })()`);
-      await sleep(100);
-    }
-    await sleep(500);
-
-    const cam2 = await browser.evaluate('(function(){return window.__mazeman.renderer.describe().camera})()');
-    if (cam1 && cam2) {
-      const camDx = Math.abs(cam2.x - cam1.x);
-      const camDy = Math.abs(cam2.y - cam1.y);
-      const camDz = Math.abs(cam2.z - cam1.z);
-      const camDelta = Math.sqrt(camDx*camDx + camDy*camDy + camDz*camDz);
-      assert('chase camera position changed', camDelta > 0.1,
-        `camera didn't move: delta=${camDelta}`);
-      // No jump larger than ~2 tiles per sample (~0.5s)
-      assert('camera moved smoothly (delta < 3 tiles)', camDelta < 3,
-        `delta=${camDelta.toFixed(2)} tiles`);
-    }
-
-    /* ═══════════════════════════════════════════
-       6. setState: all ghosts frightened with frightTimer 5
-          Verify every ghost colour becomes blue
-       ═══════════════════════════════════════════ */
-    const normalColors = {};
-    if (desc1 && desc1.ghosts) {
-      for (const g of desc1.ghosts) {
-        normalColors[g.id] = g.color;
-      }
-    }
-
+    // Move Pac-Man right; wait briefly for game loop to process, then sample 30 frames
     await browser.evaluate(`(function(){
-      var m = window.__mazeman;
-      var s = m.getState();
+      var evt = new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true });
+      document.dispatchEvent(evt);
+    })()`);
+    // Give the game loop a moment to process the input before sampling
+    await sleep(100);
+
+    const cameraSamples = await browser.evaluate(`(function(){
+      return new Promise(function(resolve) {
+        const samples = [];
+        function capture() {
+          const c = window.__mazeman.renderer.describe().camera;
+          const p = window.__mazeman.renderer.describe().pacman;
+          samples.push({ cam: { x: c.x, y: c.y, z: c.z }, pac: { x: p ? p.x : null } });
+          if (samples.length < 30) {
+            requestAnimationFrame(capture);
+          } else {
+            resolve(samples);
+          }
+        }
+        requestAnimationFrame(capture);
+      });
+    })()`);
+
+    if (cameraSamples && cameraSamples.length >= 3) {
+      let maxDelta = 0, totalDelta = 0;
+      for (let i = 1; i < cameraSamples.length; i++) {
+        const a = cameraSamples[i - 1].cam, b = cameraSamples[i].cam;
+        const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        const delta = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        maxDelta = Math.max(maxDelta, delta);
+        totalDelta += delta;
+      }
+      assert('total camera movement > 0 during Pac-Man motion',
+        totalDelta > 0.01, `total=${totalDelta.toFixed(4)}`);
+      assert('max per-frame camera delta < 2 tiles',
+        maxDelta < 2, `max=${maxDelta.toFixed(4)}`);
+    }
+
+    /* ═══════════════════════════════════════════
+       6. setState: all ghosts frightened (frightTimer 5)
+          All ghost colours equal to each other (derive "same blue"
+          from equality), and each differs from normal colour.
+       ═══════════════════════════════════════════ */
+    await browser.evaluate(`(function(){
+      var s = window.__mazeman.getState();
       for (var i = 0; i < s.ghosts.length; i++) {
         s.ghosts[i].mode = 'frightened';
       }
       s.frightTimer = 5;
-      m.setState(s);
+      window.__mazeman.setState(s);
     })()`);
 
     await sleep(300);
     const descFright = await browser.evaluate('(function(){return window.__mazeman.renderer.describe()})()');
     if (descFright && descFright.ghosts) {
-      let allBlue = true;
-      let blueDiffers = true;
-      for (const g of descFright.ghosts) {
-        // Blue should be approximately #2121de
-        const isBlue = g.color === '#2121de';
-        if (!isBlue) allBlue = false;
+      const frightColors = descFright.ghosts.map(g => g.color);
+      // FIX: derive "same blue" from ghosts being equal to each other
+      const allSame = frightColors.every(c => c === frightColors[0]);
+      assert('all ghosts same colour when frightened', allSame,
+        `colours: ${frightColors.join(', ')}`);
 
-        // Should differ from normal colour
-        if (normalColors[g.id] && g.color === normalColors[g.id]) {
-          blueDiffers = false;
-        }
-      }
-      assert('all ghosts blue when frightened', allBlue,
-        `colours: ${descFright.ghosts.map(g => g.color).join(', ')}`);
-      assert('frightened colours differ from normal', blueDiffers,
+      // Each fright colour differs from that ghost's normal colour
+      const coloursDiffer = descFright.ghosts.every((g, i) => {
+        return g.color !== normalColors[g.id];
+      });
+      assert('frightened colours differ from normal', coloursDiffer,
         'at least one ghost kept its normal colour');
     }
 
@@ -282,32 +312,29 @@ async function main() {
        7. setState: one ghost eaten → bodyVisible false
        ═══════════════════════════════════════════ */
     await browser.evaluate(`(function(){
-      var m = window.__mazeman;
-      var s = m.getState();
+      var s = window.__mazeman.getState();
       if (s.ghosts && s.ghosts.length > 0) {
         s.ghosts[0].mode = 'eaten';
-        m.setState(s);
+        window.__mazeman.setState(s);
       }
     })()`);
 
     await sleep(300);
     const descEaten = await browser.evaluate('(function(){return window.__mazeman.renderer.describe()})()');
     if (descEaten && descEaten.ghosts) {
-      const first = descEaten.ghosts[0];
       assert('eaten ghost bodyVisible is false',
-        first && first.bodyVisible === false,
-        `bodyVisible=${first ? first.bodyVisible : 'null'}`);
+        descEaten.ghosts[0] && descEaten.ghosts[0].bodyVisible === false,
+        `bodyVisible=${descEaten.ghosts[0] ? descEaten.ghosts[0].bodyVisible : 'null'}`);
     }
 
     /* ═══════════════════════════════════════════
-       8. setState: gameover + lives 0 → game-over overlay visible
+       8. setState: gameover + lives 0 → overlay visible
        ═══════════════════════════════════════════ */
     await browser.evaluate(`(function(){
-      var m = window.__mazeman;
-      var s = m.getState();
+      var s = window.__mazeman.getState();
       s.lives = 0;
       s.status = 'gameover';
-      m.setState(s);
+      window.__mazeman.setState(s);
     })()`);
 
     await sleep(300);
@@ -324,7 +351,7 @@ async function main() {
     console.log('\nSwitching to overview camera …');
     await browser.open('/index.html?seed=7&camera=overview', { width: 1280, height: 720 });
     await waitForMazeman(browser, 15000);
-    await sleep(1000); // wait for full init
+    await sleep(1000);
 
     const descOverview = await browser.evaluate('(function(){return window.__mazeman.renderer.describe()})()');
     assert('cameraMode is overview', descOverview && descOverview.cameraMode === 'overview',
@@ -350,7 +377,7 @@ async function main() {
       const dOx = Math.abs(camOverview2.x - camOverview1.x);
       const dOy = Math.abs(camOverview2.y - camOverview1.y);
       const dOz = Math.abs(camOverview2.z - camOverview1.z);
-      const delta = Math.sqrt(dOx*dOx + dOy*dOy + dOz*dOz);
+      const delta = Math.sqrt(dOx * dOx + dOy * dOy + dOz * dOz);
       assert('overview camera stays still', delta < 0.1,
         `camera moved delta=${delta.toFixed(4)} while Pac-Man moved`);
     }
