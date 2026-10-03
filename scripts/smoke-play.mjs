@@ -207,20 +207,19 @@ async function main() {
       document.dispatchEvent(evt);
     })()`);
 
-    // Wait for movement (x should decrease since dir is 'left' via the key handler)
+    // Wait for movement: the 'a' key reverses dir to 'left' but Pac-Man
+    // may still be moving right until he reaches a junction. Poll until
+    // the engine's direction actually shows 'left' AND x has moved.
     const moveResult2 = await (async () => {
-      const deadline = Date.now() + 3000;
-      let prev = { x: beforePac2.x, y: beforePac2.y };
+      const deadline = Date.now() + 4000;
       while (Date.now() < deadline) {
         const s = await browser.evaluate(`(function(){
           var st = window.__mazeman.getState();
           return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir };
         })()`);
-        const dx = s.x - prev.x, dy = s.y - prev.y;
-        if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+        if (s.dir === 'left' && s.x < beforePac2.x + 0.01) {
           return { moved: true, dir: s.dir, x: s.x, y: s.y };
         }
-        prev = { x: s.x, y: s.y };
         await sleep(50);
       }
       return { moved: false, dir: null };
@@ -434,18 +433,20 @@ async function main() {
        ═══════════════════════════════════════════ */
     console.log('\nTesting tunnel wrap …');
 
-    // Patch state to place Pac-Man at the tunnel edge (tile 27)
-    await browser.evaluate(`(function(){
+    // Patch state to place Pac-Man at the tunnel edge (tile 27).
+    // Capture initPacX in the same evaluate call to avoid a race
+    // where the game loop’s step() runs between setState and getState
+    // and wraps Pac-Man before we read the patched position.
+    var initPacX = await browser.evaluate(`(function(){
       var s = window.__mazeman.getState();
       s.status = 'playing';
       s.pacman.x = 27.0;
       s.pacman.y = s.maze.tunnelRow;
       s.pacman.dir = 'right';
+      var initX = s.pacman.x + 0.5;   // capture BEFORE step can alter it
       window.__mazeman.setState(s);
+      return initX;
     })()`);
-
-    // Capture initial position BEFORE ArrowRight dispatch (use getState to avoid heavy describe).
-    var initPacX = await browser.evaluate('(function(){ return window.__mazeman.getState().pacman.x + 0.5; })()');
 
     // Dispatch ArrowRight to trigger wrap
     await browser.evaluate(`(function(){
@@ -754,6 +755,81 @@ async function main() {
     })()`);
     assert('eye groups reachable from scene (ancestor chain valid)', ancestorCheck,
       'eye groups not found under upper jaw in scene');
+
+    /* ── Bounding-box & eye-distance checks:
+        - At mouthAngle ≈ 0, the upper jaw mesh's world bounding-box minY ≈ pacManY
+          (it is the upper hemisphere: flat face at y=0, dome toward +Y).
+          The buggy version (mesh rotation.x = π/2) would give minY ≈ 0 instead.
+        - At mouthAngle ≈ 0, the lower jaw mesh's world bounding-box maxY ≈ pacManY.
+        - Each eye centre's distance from Pac-Man centre >= PACMAN_RADIUS − 0.05.
+        ── */
+    const PACMAN_RADIUS = 0.45;
+    const jawBoxSamples = [];
+
+    /* Verify THREE.Box3 is available via renderer.three.THREE */
+    const box3Available = await browser.evaluate(
+      'typeof window.__mazeman.renderer.three.THREE.Box3 === "function"'
+    );
+    assert('THREE.Box3 available via renderer.three.THREE', box3Available);
+
+    jawBoxCheck:
+    for (let i = 0; i < 30; i++) {
+      await sleep(50);
+      const jb = await browser.evaluate(`(function(){
+        try {
+          var d = window.__mazeman.renderer.describe();
+          if (d.mouthAngle > 0.05) return null;  // wait for mouth closed
+          var pg = window.__mazeman.renderer.three.scene.getObjectByName('pacmanGroup');
+          if (!pg) return null;
+          var upper = pg.children[0];
+          var lower = pg.children[1];
+          if (!upper || !lower) return null;
+          var um = upper.children[0];  // hemisphere mesh
+          var lm = lower.children[0];  // hemisphere mesh
+          window.__mazeman.renderer.three.scene.updateMatrixWorld(true);
+          var B3 = window.__mazeman.renderer.three.THREE.Box3;
+          var ub = new B3().setFromObject(um);
+          var lb = new B3().setFromObject(lm);
+          return {
+            pacManY: pg.position.y,
+            upperMinY: ub.min.y,
+            upperMaxY: ub.max.y,
+            lowerMaxY: lb.max.y,
+            lowerMinY: lb.min.y,
+          };
+        } catch(e) {
+          return { _error: e.message, _stack: e.stack };
+        }
+      })()`);
+      if (jb && !jb._error) { jawBoxSamples.push(jb); if (jawBoxSamples.length >= 3) break; }
+    }
+    assert('jaw-bbox checks: collected samples when mouth was closed',
+      jawBoxSamples.length >= 3,
+      `only ${jawBoxSamples.length} samples — check browser console for _error details`);
+    if (jawBoxSamples.length >= 3) {
+      for (const jb of jawBoxSamples) {
+        assert('upper jaw minY ≈ pacManY (not 0 — confirms no π/2 mesh rot)',
+          Math.abs(jb.upperMinY - jb.pacManY) < 0.06,
+          `upperMinY=${jb.upperMinY.toFixed(3)} pacManY=${jb.pacManY.toFixed(3)} diff=${Math.abs(jb.upperMinY - jb.pacManY).toFixed(3)}`);
+        assert('upper jaw maxY ≈ pacManY + PACMAN_RADIUS (dome reaches top)',
+          Math.abs(jb.upperMaxY - (jb.pacManY + PACMAN_RADIUS)) < 0.06,
+          `upperMaxY=${jb.upperMaxY.toFixed(3)} expected=${(jb.pacManY + PACMAN_RADIUS).toFixed(3)}`);
+        assert('lower jaw maxY ≈ pacManY (flat face at cut)',
+          Math.abs(jb.lowerMaxY - jb.pacManY) < 0.06,
+          `lowerMaxY=${jb.lowerMaxY.toFixed(3)} pacManY=${jb.pacManY.toFixed(3)}`);
+        assert('lower jaw minY ≈ pacManY − PACMAN_RADIUS (dome reaches bottom)',
+          Math.abs(jb.lowerMinY - (jb.pacManY - PACMAN_RADIUS)) < 0.06,
+          `lowerMinY=${jb.lowerMinY.toFixed(3)} expected=${(jb.pacManY - PACMAN_RADIUS).toFixed(3)}`);
+      }
+    }
+
+    /* Eye-distance check: each eye centre must be at least
+       PACMAN_RADIUS − 0.05 from Pac-Man centre (i.e. on/near surface). */
+    assert('eye distance from Pac-Man centre >= 0.40 (on sphere surface)',
+      eyes && eyes.length === 2 &&
+        Math.sqrt(eyes[0].x * eyes[0].x + eyes[0].y * eyes[0].y + eyes[0].z * eyes[0].z) >= PACMAN_RADIUS - 0.05 &&
+        Math.sqrt(eyes[1].x * eyes[1].x + eyes[1].y * eyes[1].y + eyes[1].z * eyes[1].z) >= PACMAN_RADIUS - 0.05,
+      eyes && eyes.length === 2 ? `dist0=${(Math.sqrt(eyes[0].x**2 + eyes[0].y**2 + eyes[0].z**2)).toFixed(3)} dist1=${(Math.sqrt(eyes[1].x**2 + eyes[1].y**2 + eyes[1].z**2)).toFixed(3)}` : '');
 
     /* ═══════════════════════════════════════════
        Summary

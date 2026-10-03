@@ -170,7 +170,6 @@ export function createRenderer(container, cameraMode) {
     new THREE.SphereGeometry(PACMAN_RADIUS, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2),
     pacBodyMat,
   );
-  upperMesh.rotation.x = Math.PI / 2;              // flat face in XZ, curved toward +Y
   upper.add(upperMesh);
 
   /* Dark disc cap — closes the flat face of the upper jaw so the mouth interior
@@ -190,7 +189,6 @@ export function createRenderer(container, cameraMode) {
     new THREE.SphereGeometry(PACMAN_RADIUS, 24, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2),
     pacBodyMat,
   );
-  lowerMesh.rotation.x = Math.PI / 2;              // flat face in XZ, curved toward -Y
   lower.add(lowerMesh);
 
   /* Dark disc cap for the lower jaw. */
@@ -212,20 +210,20 @@ export function createRenderer(container, cameraMode) {
   {
     const white = new THREE.Mesh(pmEyeGeo, eyeWhiteMat);
     const pupil = new THREE.Mesh(pmPupilGeo, pupilMat);
-    pupil.position.z = 0.08;
+    pupil.position.z = 0.12;  // pupil on +Z side so it shows on the white eye
     leftEye.add(white, pupil);
   }
-  leftEye.position.set(-0.15, 0.28, 0.15);   // x = ±0.15, y > 0 on upper jaw, z behind mouth
+  leftEye.position.set(-0.15, 0.374, 0.20);  // x = ±0.15, on sphere surface, atan2(y,z) ≈ 1.08 > 0.85
 
   /* Right eye group — mirrored. */
   const rightEye = new THREE.Group();
   {
     const white = new THREE.Mesh(pmEyeGeo, eyeWhiteMat);
     const pupil = new THREE.Mesh(pmPupilGeo, pupilMat);
-    pupil.position.z = 0.08;
+    pupil.position.z = 0.12;  // pupil on +Z side so it shows on the white eye
     rightEye.add(white, pupil);
   }
-  rightEye.position.set(0.15, 0.28, 0.15);
+  rightEye.position.set(0.15, 0.374, 0.20);  // mirror of left eye
 
   upper.add(leftEye, rightEye);
   pacmanGroup.add(upper, lower);
@@ -731,5 +729,5 @@ export function createRenderer(container, cameraMode) {
   }
   window.addEventListener('resize', onResize);
 
-  return { sync, describe, three: { scene, camera, renderer } };
+  return { sync, describe, three: { scene, camera, renderer, THREE } };
 }
