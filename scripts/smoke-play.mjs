@@ -9,9 +9,14 @@
  *  - Chase camera: sample on successive rAF frames → max per-frame delta < 2 tiles
  *    + total movement > 0; pacman x increased for right / decreased for left
  *    + describe().pacman.x moved in the same sign
+ *  - Settled camera position: after 1.5s the camera is within CHASE_BEHIND+2
+ *    tiles of Pac-Man and behind the travel direction (both after ArrowRight
+ *    and after the 'a' reversal).
  *  - setState: all ghosts frightened → same colour (equal to each other, differ from normal)
  *  - setState: eaten ghost → bodyVisible false
  *  - setState: gameover + lives 0 → game-over overlay visible
+ *  - Tunnel wrap via setState: no per-frame camera jump, camera re-converges
+ *  - Pac-Man facing matches travel direction (world forward axis)
  *  - ?camera=overview → cameraMode 'overview', camera stays still
  *
  * Exit 0 only if all hold; prints PASS/FAIL per assertion.
@@ -145,13 +150,11 @@ async function main() {
     if (moveResult.moved) {
       assert('Pac-Man moved right (dir=right)', moveResult.dir === 'right',
         `got dir=${moveResult.dir}`);
-      // FIX: pacman x actually increased
       assert('pacman x increased for right', moveResult.x > beforePac.x - 0.01,
         `before=${beforePac.x} after=${moveResult.x}`);
     }
 
-    // Wait for the score to actually increase (Pac-Man needs to reach
-    // the next tile center; spawn tile is blank so first pellet is 1+ tiles away).
+    // Wait for the score to actually increase
     const afterPac = await (async () => {
       const deadline = Date.now() + 3000;
       while (Date.now() < deadline) {
@@ -162,7 +165,6 @@ async function main() {
         if (s.score > beforePac.score) return s;
         await sleep(50);
       }
-      // Fallback: return current state even if score hasn't changed
       return await browser.evaluate(`(function(){
         var st = window.__mazeman.getState();
         return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir, score: st.score };
@@ -178,7 +180,6 @@ async function main() {
       const dz = Math.abs(desc2.pacman.z - desc1.pacman.z);
       assert('describe().pacman changed position', dx + dz > 0.01,
         `dx=${dx.toFixed(3)} dz=${dz.toFixed(3)}`);
-      // describe().pacman.x moved in same sign as engine x
       const engXDelta = afterPac.x - beforePac.x;
       const descXDelta = desc2.pacman.x - desc1.pacman.x;
       if (engXDelta > 0.01) {
@@ -210,7 +211,6 @@ async function main() {
           var st = window.__mazeman.getState();
           return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir };
         })()`);
-        // Only accept when direction changed AND position actually changed
         if (prev && s.dir === 'left') {
           const dx = s.x - prev.x, dy = s.y - prev.y;
           if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) return { moved: true, dir: s.dir, x: s.x, y: s.y };
@@ -226,7 +226,6 @@ async function main() {
     if (moveResult2.moved) {
       assert('Pac-Man reversed to left', moveResult2.dir === 'left',
         `got dir=${moveResult2.dir}`);
-      // pacman x actually decreased
       assert('pacman x decreased for left', moveResult2.x < beforePac2.x + 0.01,
         `before=${beforePac2.x} after=${moveResult2.x}`);
     }
@@ -237,12 +236,11 @@ async function main() {
           - total movement > 0
           - describe().pacman.x moves in same sign as engine state
        ═══════════════════════════════════════════ */
-    // Move Pac-Man right; wait briefly for game loop to process, then sample 30 frames
+    // Dispatch ArrowRight and sample 30 frames
     await browser.evaluate(`(function(){
       var evt = new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true });
       document.dispatchEvent(evt);
     })()`);
-    // Give the game loop a moment to process the input before sampling
     await sleep(100);
 
     const cameraSamples = await browser.evaluate(`(function(){
@@ -278,9 +276,82 @@ async function main() {
     }
 
     /* ═══════════════════════════════════════════
-       6. setState: all ghosts frightened (frightTimer 5)
-          All ghost colours equal to each other (derive "same blue"
-          from equality), and each differs from normal colour.
+       6. Settled camera position after ArrowRight.
+          After ~1.5 s the camera should be within
+          CHASE_BEHIND + 2 tiles of Pac-Man and on
+          the side BEHIND the travel direction.
+       ═══════════════════════════════════════════ */
+    console.log('\nWaiting for camera to settle …');
+    await sleep(1500);
+
+    const settledAfterRight = await browser.evaluate(`(function(){
+      var d = window.__mazeman.renderer.describe();
+      var st = window.__mazeman.getState();
+      return {
+        camX: d.camera.x,
+        pacX: d.pacman.x,
+        pacZ: d.pacman.z,
+        dir: st.pacman.dir,
+        mazeWidth: st.maze.width,
+      };
+    })()`);
+
+    // For dir='right', camera should be to the LEFT of Pac-Man (camX < pacX)
+    // within CHASE_BEHIND + 2 = 10 tiles
+    if (settledAfterRight) {
+      const camDistRight = settledAfterRight.pacX - settledAfterRight.camX; // should be positive (camera behind = left of pac when going right)
+      assert('settled camera behind Pac-Man when going right (camX < pacX)',
+        camDistRight > 0,
+        `camDist=${camDistRight.toFixed(2)} (should be > 0)`);
+      assert('settled camera within CHASE_BEHIND+2 tiles of Pac-Man after right',
+        camDistRight < 10.1 && camDistRight > 4,
+        `camDist=${camDistRight.toFixed(2)} (expected 6..10)`);
+    }
+
+    /* ═══════════════════════════════════════════
+       7. Settled camera after 'a' (left) reversal.
+       ═══════════════════════════════════════════ */
+    // Make Pac-Man reverse left
+    await browser.evaluate(`(function(){
+      var evt = new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true, cancelable: true });
+      document.dispatchEvent(evt);
+    })()`);
+    await sleep(1500);
+
+    const settledAfterLeft = await browser.evaluate(`(function(){
+      var d = window.__mazeman.renderer.describe();
+      var st = window.__mazeman.getState();
+      return {
+        camX: d.camera.x,
+        pacX: d.pacman.x,
+        dir: st.pacman.dir,
+      };
+    })()`);
+
+    // For dir='left', camera should be to the RIGHT of Pac-Man (camX > pacX)
+    if (settledAfterLeft) {
+      const camDistLeft = settledAfterLeft.camX - settledAfterLeft.pacX; // should be positive
+      assert('settled camera behind Pac-Man when going left (camX > pacX)',
+        camDistLeft > 0,
+        `camDist=${camDistLeft.toFixed(2)} (should be > 0)`);
+      assert('settled camera within CHASE_BEHIND+2 tiles of Pac-Man after left',
+        camDistLeft < 10.1 && camDistLeft > 4,
+        `camDist=${camDistLeft.toFixed(2)} (expected 6..10)`);
+    }
+
+    /* ═══════════════════════════════════════════
+       8. Pac-Man facing matches travel direction.
+          Use facingRotY exposed in describe().
+          Expected: right=+PI/2, left=-PI/2, down=0, up=PI.
+       ═══════════════════════════════════════════ */
+    const facingAfterRight = desc2.pacman.facingRotY;
+    assert('Pac-Man facingRotY ≈ +PI/2 when moving right',
+      Math.abs(facingAfterRight - Math.PI / 2) < 0.3,
+      `facingRotY=${facingAfterRight.toFixed(3)} (expected ~${(Math.PI/2).toFixed(3)})`);
+
+    /* ═══════════════════════════════════════════
+       9. setState: all ghosts frightened (frightTimer 5)
+          All ghost colours equal to each other, differ from normal.
        ═══════════════════════════════════════════ */
     await browser.evaluate(`(function(){
       var s = window.__mazeman.getState();
@@ -295,12 +366,10 @@ async function main() {
     const descFright = await browser.evaluate('(function(){return window.__mazeman.renderer.describe()})()');
     if (descFright && descFright.ghosts) {
       const frightColors = descFright.ghosts.map(g => g.color);
-      // FIX: derive "same blue" from ghosts being equal to each other
       const allSame = frightColors.every(c => c === frightColors[0]);
       assert('all ghosts same colour when frightened', allSame,
         `colours: ${frightColors.join(', ')}`);
 
-      // Each fright colour differs from that ghost's normal colour
       const coloursDiffer = descFright.ghosts.every((g, i) => {
         return g.color !== normalColors[g.id];
       });
@@ -309,7 +378,7 @@ async function main() {
     }
 
     /* ═══════════════════════════════════════════
-       7. setState: one ghost eaten → bodyVisible false
+       10. setState: one ghost eaten → bodyVisible false
        ═══════════════════════════════════════════ */
     await browser.evaluate(`(function(){
       var s = window.__mazeman.getState();
@@ -328,7 +397,7 @@ async function main() {
     }
 
     /* ═══════════════════════════════════════════
-       8. setState: gameover + lives 0 → overlay visible
+       11. setState: gameover + lives 0 → overlay visible
        ═══════════════════════════════════════════ */
     await browser.evaluate(`(function(){
       var s = window.__mazeman.getState();
@@ -346,7 +415,60 @@ async function main() {
       `visible=${gameOverVisible}`);
 
     /* ═══════════════════════════════════════════
-       9. ?camera=overview → cameraMode overview, camera stays still
+       12. Tunnel wrap test via setState.
+           Put Pac-Man near the tunnel edge, then
+           setState to the opposite side to trigger
+           a wrap. Assert no per-frame camera jump.
+       ═══════════════════════════════════════════ */
+    console.log('\nTesting tunnel wrap …');
+    await browser.evaluate(`(function(){
+      var s = window.__mazeman.getState();
+      s.pacman.x = 0.5;  // near left tunnel edge
+      s.pacman.y = s.maze.tunnelRow;
+      s.pacman.dir = 'left';
+      window.__mazeman.setState(s);
+    })()`);
+
+    await sleep(1000);
+
+    // Sample camera at 3 points during a wrap transition
+    const wrapSamples = await browser.evaluate(`(function(){
+      return new Promise(function(resolve) {
+        var samples = [];
+        function capture() {
+          var d = window.__mazeman.renderer.describe();
+          samples.push({ camX: d.camera.x, pacX: d.pacman.x });
+          if (samples.length < 20) {
+            requestAnimationFrame(capture);
+          } else {
+            resolve(samples);
+          }
+        }
+        requestAnimationFrame(capture);
+      });
+    })()`);
+
+    if (wrapSamples && wrapSamples.length >= 3) {
+      // Check no single frame jumps more than ~3 tiles during the settle
+      let maxWrapDelta = 0;
+      for (let i = 1; i < wrapSamples.length; i++) {
+        const delta = Math.abs(wrapSamples[i].camX - wrapSamples[i - 1].camX);
+        maxWrapDelta = Math.max(maxWrapDelta, delta);
+      }
+      assert('tunnel wrap: no per-frame camera jump > 3 tiles',
+        maxWrapDelta < 3,
+        `maxWrapDelta=${maxWrapDelta.toFixed(2)}`);
+
+      // Camera should re-converge: final camera should be within ~12 tiles of Pac-Man
+      const last = wrapSamples[wrapSamples.length - 1];
+      const finalDist = Math.abs(last.camX - last.pacX);
+      assert('tunnel wrap: camera re-converges near Pac-Man',
+        finalDist < 15,
+        `finalCamDist=${finalDist.toFixed(2)}`);
+    }
+
+    /* ═══════════════════════════════════════════
+       13. ?camera=overview → cameraMode overview, camera stays still
        ═══════════════════════════════════════════ */
     console.log('\nSwitching to overview camera …');
     await browser.open('/index.html?seed=7&camera=overview', { width: 1280, height: 720 });
@@ -357,7 +479,6 @@ async function main() {
     assert('cameraMode is overview', descOverview && descOverview.cameraMode === 'overview',
       `got ${descOverview ? descOverview.cameraMode : 'null'}`);
 
-    // Capture initial camera in overview
     const camOverview1 = descOverview ? descOverview.camera : null;
 
     // Move Pac-Man by dispatching arrow-right events

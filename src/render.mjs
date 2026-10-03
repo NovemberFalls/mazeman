@@ -77,11 +77,12 @@ const _q  = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
 
 /* Map a tile direction to the group's rotation.y so that local +Z
-   points in the travel direction (needed for the mouth wedge). */
+   points in the travel direction (needed for the mouth wedge).
+   FIX (attempt 3): right=+PI/2, left=-PI/2 so local +Z → world +X for right. */
 function dirToRotY(dir) {
   switch (dir) {
-    case 'right': return -Math.PI / 2;
-    case 'left':  return  Math.PI / 2;
+    case 'right': return  Math.PI / 2;
+    case 'left':  return -Math.PI / 2;
     case 'up':    return  Math.PI;
     case 'down':  return  0;
     default:      return  0;
@@ -89,12 +90,13 @@ function dirToRotY(dir) {
 }
 
 /* Build a Pac-Man body: a sphere with a wedge (mouth) removed.
-   phiStart = π/2 so the wedge opens along local +Z (forward).
+   phiStart = π/2 + mouthAngle/2 so the wedge is centred on +Z
+   (the gap runs from π/2 to π/2 + mouthAngle).
    phiLength = 2π - mouthAngle for the remaining body.            */
 function makePacBodyGeo(mouthAngle) {
   return new THREE.SphereGeometry(
     PACMAN_RADIUS, 24, 16,
-    Math.PI / 2,
+    Math.PI / 2 + mouthAngle / 2,
     2 * Math.PI - mouthAngle,
     0, Math.PI
   );
@@ -524,7 +526,7 @@ export function createRenderer(container, cameraMode) {
   }
 
   /* ── sync camera ── */
-  let _prevCamTargetX = null;
+  let _prevPacX = null;
 
   function syncCamera(state, time, dt) {
     const pm = state.pacman;
@@ -535,7 +537,7 @@ export function createRenderer(container, cameraMode) {
     if (cameraMode === 'overview') {
       camera.position.set(OVERVIEW_POS.x, OVERVIEW_POS.y, OVERVIEW_POS.z);
       camera.lookAt(OVERVIEW_TARGET.x, OVERVIEW_TARGET.y, OVERVIEW_TARGET.z);
-      _prevCamTargetX = null;
+      _prevPacX = wx;
       return;
     }
 
@@ -553,17 +555,18 @@ export function createRenderer(container, cameraMode) {
     let targetZ = wz + behindZ;
     const targetY = CHASE_ABOVE;
 
-    // Tunnel-wrap handling: detect large x jump and shift target
-    // so it stays on the same "copy" as the current camera position.
-    // We do NOT shift the camera position — the lerp will smoothly
-    // pull it toward the shifted target.
-    if (_prevCamTargetX !== null) {
-      const dx = targetX - _prevCamTargetX;
-      if (Math.abs(dx) > state.maze.width / 3) {
-        targetX -= Math.sign(dx) * state.maze.width;
+    // Tunnel-wrap handling: detect Pac-Man's own x jump (|pacman.x - prevPacX| > width/2).
+    // When a wrap is detected, shift camera.position.x by the same ±maze.width
+    // so the lerp continues seamlessly — no persistent offset accumulates.
+    if (_prevPacX !== null) {
+      const pacDx = wx - _prevPacX;
+      if (Math.abs(pacDx) > state.maze.width / 2) {
+        camera.position.x -= Math.sign(pacDx) * state.maze.width;
+        // Also shift the target by the same amount so it stays consistent
+        targetX -= Math.sign(pacDx) * state.maze.width;
       }
     }
-    _prevCamTargetX = targetX;
+    _prevPacX = wx;
 
     // dt-based lerp
     const k = 1 - Math.exp(-CHASE_LERP_RATE * dt);
@@ -643,13 +646,18 @@ export function createRenderer(container, cameraMode) {
       ghostDescs.push({ id: g.id, color, bodyVisible });
     }
 
+    // Read Pac-Man position and facing from the actual group, not recomputed from state
+    const pacPos = pacmanGroup ? pacmanGroup.position : null;
+    // Expose the group's rotation.y so the world forward axis can be verified
+    const pacRotY = pacmanGroup ? pacmanGroup.rotation.y : (pm ? dirToRotY(pm.dir) : 0);
+
     return {
       seed:         stateRef ? stateRef.maze.seed : null,
       wallMeshes:   wallMesh ? wallMesh.count : 0,
       pellets:      pelletMesh ? pelletMesh.count : 0,
       powerPellets: powerMesh ? powerMesh.count : 0,
       powerPelletScale: _powerPelletScale,
-      pacman:       pm ? { x: pm.x + 0.5, z: pm.y + 0.5 } : null,
+      pacman:       pacPos ? { x: pacPos.x, z: pacPos.z, facingRotY: pacRotY } : (pm ? { x: pm.x + 0.5, z: pm.y + 0.5, facingRotY: dirToRotY(pm.dir) } : null),
       ghosts:       ghostDescs,
       camera:       { x: camera.position.x, y: camera.position.y, z: camera.position.z },
       cameraMode:   cameraMode,
