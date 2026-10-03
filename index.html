@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mazeman</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+  #game-container { width: 100%; height: 100%; position: relative; }
+  #hud {
+    position: absolute; top: 0; left: 0; width: 100%;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 10px 20px;
+    font-family: monospace; font-size: 18px; color: #fff;
+    pointer-events: none; user-select: none;
+    text-shadow: 0 0 6px #000, 0 0 2px #000;
+    box-sizing: border-box;
+  }
+  #hud div { min-width: 80px; }
+  #hud .label { color: #ff0; }
+  #hud .value { color: #fff; }
+</style>
+</head>
+<body>
+<div id="game-container">
+  <div id="hud">
+    <div><span class="label">SCORE </span><span class="value" id="hud-score">0</span></div>
+    <div><span class="label">LIVES </span><span class="value" id="hud-lives">3</span></div>
+    <div><span class="label">LEVEL </span><span class="value" id="hud-level">1</span></div>
+    <div><span class="label">SEED  </span><span class="value" id="hud-seed">1</span></div>
+  </div>
+</div>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js"
+  }
+}
+</script>
+<script type="module" src="./src/main.mjs"></script>
+</body>
+</html>
