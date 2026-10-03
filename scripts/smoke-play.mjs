@@ -648,6 +648,76 @@ async function main() {
     }
 
     /* ═══════════════════════════════════════════
+        14. Pac-Man mouth and eyes validation
+        - mouthAxis is 'x'
+        - mouthAngle seen above 0.5 and below 0.2 within 2 s
+        - two eyes with x of opposite sign and equal size, both y > 0
+        - each eye angle atan2(y, z) > MAX_MOUTH_ANGLE/2 + 0.15 (= 0.85 rad)
+        ═══════════════════════════════════════════ */
+    console.log('\nValidating Pac-Man mouth and eyes …');
+
+    const descMouth = await browser.evaluate('(function(){return window.__mazeman.renderer.describe()})()');
+    assert('mouthAxis is x', descMouth && descMouth.mouthAxis === 'x',
+      `got ${descMouth ? descMouth.mouthAxis : 'null'}`);
+
+    /* Sample mouthAngle for 2 s: must see both > 0.5 and < 0.2 */
+    await browser.evaluate(`(function(){
+      var evt = new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true });
+      document.dispatchEvent(evt);
+    })()`);
+    await sleep(100);
+
+    const mouthSample = await (async () => {
+      const angles = [];
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        const a = await browser.evaluate('(function(){return window.__mazeman.renderer.describe().mouthAngle})()');
+        if (typeof a === 'number') angles.push(a);
+        await sleep(50);
+      }
+      return angles;
+    })();
+
+    if (mouthSample.length > 0) {
+      const aboveHalf = mouthSample.some(a => a > 0.5);
+      const belowTwo = mouthSample.some(a => a < 0.2);
+      assert('mouthAngle seen above 0.5 while chomping', aboveHalf,
+        `max=${Math.max(...mouthSample).toFixed(3)}`);
+      assert('mouthAngle seen below 0.2 while chomping', belowTwo,
+        `min=${Math.min(...mouthSample).toFixed(3)}`);
+    }
+
+    /* Eye checks: read from describe() when mouth is closed-ish */
+    const descEyes = await browser.evaluate('(function(){return window.__mazeman.renderer.describe()})()');
+    if (descEyes && descEyes.eyes) {
+      const eyes = descEyes.eyes;
+      assert('two eyes present', eyes && eyes.length === 2,
+        `got ${eyes ? eyes.length : 'null'}`);
+      if (eyes && eyes.length === 2) {
+        const e0 = eyes[0], e1 = eyes[1];
+        const xOppSign = (e0.x > 0) !== (e1.x > 0);
+        const xEqualSize = Math.abs(Math.abs(e0.x) - Math.abs(e1.x)) < 0.01;
+        assert('eyes have x of opposite sign', xOppSign,
+          `x0=${e0.x} x1=${e1.x}`);
+        assert('eyes have x of equal size', xEqualSize,
+          `|x0|=${Math.abs(e0.x).toFixed(3)} |x1|=${Math.abs(e1.x).toFixed(3)}`);
+        assert('both eyes on upper half (y > 0)',
+          e0.y > 0 && e1.y > 0,
+          `y0=${e0.y} y1=${e1.y}`);
+
+        /* Eye angle test: atan2(y, z) > MAX_MOUTH_ANGLE/2 + 0.15 = 0.85 */
+        const MAX_MOUTH_ANGLE = 1.4;
+        const threshold = MAX_MOUTH_ANGLE / 2 + 0.15;
+        const a0 = Math.atan2(e0.y, e0.z);
+        const a1 = Math.atan2(e1.y, e1.z);
+        assert(`eye 0 angle ${a0.toFixed(3).padStart(8)} > ${threshold}`, a0 > threshold,
+          `atan2(y,z)=${a0.toFixed(3)} threshold=${threshold.toFixed(3)}`);
+        assert(`eye 1 angle ${a1.toFixed(3).padStart(8)} > ${threshold}`, a1 > threshold,
+          `atan2(y,z)=${a1.toFixed(3)} threshold=${threshold.toFixed(3)}`);
+      }
+    }
+
+    /* ═══════════════════════════════════════════
        Summary
        ═══════════════════════════════════════════ */
     console.log(`\n${passed} passed, ${failed} failed`);
