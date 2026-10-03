@@ -14,6 +14,7 @@ import { generateMaze } from './maze.mjs';
 
 export const UNITS = 1 << 20; // power of two: ox / UNITS is an exact float
 const HALF = UNITS / 2;
+const LATE_TURN_UNITS = Math.round(UNITS * 0.45); // how far past a centre a turn key still counts
 
 /* Speed table — strictly increasing, capped at 10 tiles/sec */
 export function speedForLevel(level) {
@@ -476,7 +477,20 @@ export function step(state, input, dt) {
   if (want) {
     if (mv.dir && want === REVERSE[mv.dir]) { mv.dir = want; mv.nextDir = null; }
     else if (want === mv.dir) mv.nextDir = null;
-    else mv.nextDir = want;
+    else {
+      mv.nextDir = want;
+      // Late-turn forgiveness: the key came just after Pac-Man passed a tile centre where
+      // that turn was open. Step back to that centre and take it, instead of running on to
+      // the next junction. Still exact: only dir changes; the turn happens at the centre.
+      if (mv.dir) {
+        const o = DIR_DX[mv.dir] !== 0 ? e.ox : e.oy;
+        const d = DIR_DX[mv.dir] !== 0 ? DIR_DX[mv.dir] : DIR_DY[mv.dir];
+        if (o !== 0 && Math.sign(o) === d && Math.abs(o) <= LATE_TURN_UNITS &&
+            canGo(grid, state.maze, e.tx, e.ty, want)) {
+          mv.dir = REVERSE[mv.dir];
+        }
+      }
+    }
   }
 
   const speed = speedForLevel(state.level);

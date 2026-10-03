@@ -97,8 +97,8 @@ function loop(timestamp) {
   /* step the game */
   state = step(state, { dir: inputDir }, dt);
 
-  /* reset input after stepping (nextDir is buffered internally) */
-  // Note: we keep inputDir as-is since step reads both dir and nextDir
+  /* each key press is sent once; the engine keeps it buffered (nextDir) until it can turn */
+  inputDir = null;
 
   /* sync renderer (errors caught by window error handler) */
   try { renderer.sync(state, t); } catch (e) {

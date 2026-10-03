@@ -294,6 +294,7 @@ async function main() {
       var st = window.__mazeman.getState();
       return {
         camX: d.camera.x,
+        camZ: d.camera.z,
         pacX: d.pacman.x,
         pacZ: d.pacman.z,
         dir: st.pacman.dir,
@@ -304,13 +305,14 @@ async function main() {
     // For dir='right', camera should be to the LEFT of Pac-Man (camX < pacX)
     // within CHASE_BEHIND + 2 = 10 tiles
     if (settledAfterRight) {
-      const camDistRight = settledAfterRight.pacX - settledAfterRight.camX; // should be positive (camera behind = left of pac when going right)
-      assert('settled camera behind Pac-Man when going right (camX < pacX)',
-        camDistRight > 0,
-        `camDist=${camDistRight.toFixed(2)} (should be > 0)`);
-      assert('settled camera within CHASE_BEHIND+2 tiles of Pac-Man after right',
-        camDistRight < 10.1 && camDistRight > 4,
-        `camDist=${camDistRight.toFixed(2)} (expected 6..10)`);
+      // The chase camera never rotates: it stays on the south side (+z) of Pac-Man,
+      // lined up with him in x, so the arrow keys always match the screen.
+      const camDxRight = Math.abs(settledAfterRight.camX - settledAfterRight.pacX);
+      const camDzRight = settledAfterRight.camZ - settledAfterRight.pacZ;
+      assert('settled camera lined up with Pac-Man in x when going right',
+        camDxRight < 1, `camDx=${camDxRight.toFixed(2)} (should be < 1)`);
+      assert('settled camera south of Pac-Man by about CHASE_BEHIND after right',
+        camDzRight < 10.1 && camDzRight > 4, `camDz=${camDzRight.toFixed(2)} (expected 6..10)`);
     }
 
     /* ═══════════════════════════════════════════
@@ -328,6 +330,8 @@ async function main() {
       var st = window.__mazeman.getState();
       return {
         camX: d.camera.x,
+        camZ: d.camera.z,
+        pacZ: d.pacman.z,
         pacX: d.pacman.x,
         dir: st.pacman.dir,
       };
@@ -335,13 +339,14 @@ async function main() {
 
     // For dir='left', camera should be to the RIGHT of Pac-Man (camX > pacX)
     if (settledAfterLeft) {
-      const camDistLeft = settledAfterLeft.camX - settledAfterLeft.pacX; // should be positive
-      assert('settled camera behind Pac-Man when going left (camX > pacX)',
-        camDistLeft > 0,
-        `camDist=${camDistLeft.toFixed(2)} (should be > 0)`);
-      assert('settled camera within CHASE_BEHIND+2 tiles of Pac-Man after left',
-        camDistLeft < 10.1 && camDistLeft > 4,
-        `camDist=${camDistLeft.toFixed(2)} (expected 6..10)`);
+      // The chase camera never rotates: it stays on the south side (+z) of Pac-Man,
+      // lined up with him in x, so the arrow keys always match the screen.
+      const camDxLeft = Math.abs(settledAfterLeft.camX - settledAfterLeft.pacX);
+      const camDzLeft = settledAfterLeft.camZ - settledAfterLeft.pacZ;
+      assert('settled camera lined up with Pac-Man in x when going left',
+        camDxLeft < 1, `camDx=${camDxLeft.toFixed(2)} (should be < 1)`);
+      assert('settled camera south of Pac-Man by about CHASE_BEHIND after left',
+        camDzLeft < 10.1 && camDzLeft > 4, `camDz=${camDzLeft.toFixed(2)} (expected 6..10)`);
     }
 
     /* ═══════════════════════════════════════════

@@ -52,7 +52,7 @@ const OVERVIEW_POS   = { x: 14, y: 22, z: 40 };
 const OVERVIEW_TARGET = { x: 14, y: 0, z: 15.5 };
 const CHASE_BEHIND   = 8;
 const CHASE_ABOVE    = 10;
-const CHASE_LERP_RATE = 4.0;   // per-second smoothing rate (dt-based lerp)
+const CHASE_LERP_RATE = 10.0;   // per-second smoothing rate (dt-based lerp)
 
 /* ── shared geometry / material caches ────────────────────────── */
 const wallGeo        = new THREE.BoxGeometry(1, WALL_H, 1);
