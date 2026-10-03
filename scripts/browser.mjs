@@ -342,6 +342,9 @@ export async function startChrome() {
       await cdpSend(pageWs, 'Page.setDeviceMetricsOverride', {
         width, height, deviceScaleFactor: 1, mobile: false,
       });
+      // Wait for the browser to dispatch the resize event and for JS handlers
+      // (e.g. createRenderer's onResize) to run and resize the canvas/renderer.
+      await new Promise(r => setTimeout(r, 500));
     } catch (e) {
       console.error('[browser] Viewport failed:', e.message);
     }
