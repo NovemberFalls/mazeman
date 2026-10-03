@@ -45,7 +45,7 @@ const FRIGHT_FLASH_THRESHOLD = 2.0;
 /* Pac-Man */
 const PACMAN_RADIUS   = 0.45;
 const PACMAN_COLOR    = 0xffff00;
-const MAX_MOUTH_ANGLE = 0.6;   // radians — how wide the mouth opens
+const MAX_MOUTH_ANGLE = 1.4;   // radians — how wide the mouth opens (visibly chomping)
 
 /* Camera */
 const OVERVIEW_POS   = { x: 14, y: 22, z: 40 };
@@ -556,14 +556,14 @@ export function createRenderer(container, cameraMode) {
     const targetY = CHASE_ABOVE;
 
     // Tunnel-wrap handling: detect Pac-Man's own x jump (|pacman.x - prevPacX| > width/2).
-    // When a wrap is detected, shift camera.position.x by the same ±maze.width
-    // so the lerp continues seamlessly — no persistent offset accumulates.
+    // Shift camera.position.x by the SAME SIGNED DELTA as Pac-Man so the chase
+    // offset is preserved through the wrap and the lerp continues seamlessly.
+    // targetX must NOT be shifted — it is computed fresh from Pac-Man's new
+    // position each frame; shifting it would corrupt the chase offset.
     if (_prevPacX !== null) {
       const pacDx = wx - _prevPacX;
       if (Math.abs(pacDx) > state.maze.width / 2) {
-        camera.position.x -= Math.sign(pacDx) * state.maze.width;
-        // Also shift the target by the same amount so it stays consistent
-        targetX -= Math.sign(pacDx) * state.maze.width;
+        camera.position.x += pacDx;
       }
     }
     _prevPacX = wx;
@@ -661,6 +661,7 @@ export function createRenderer(container, cameraMode) {
       ghosts:       ghostDescs,
       camera:       { x: camera.position.x, y: camera.position.y, z: camera.position.z },
       cameraMode:   cameraMode,
+      _lastPacX:    _prevPacX,
     };
   }
 
