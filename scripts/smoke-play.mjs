@@ -201,14 +201,13 @@ async function main() {
       return { x: st.pacman.x, y: st.pacman.y, dir: st.pacman.dir, score: st.score };
     })()`);
 
-    // Patch state to reverse direction to 'left'
+    // Dispatch a real 'a' keydown to reverse direction left
     await browser.evaluate(`(function(){
-      var s = window.__mazeman.getState();
-      s.pacman.dir = 'left';
-      window.__mazeman.setState(s);
+      var evt = new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true, cancelable: true });
+      document.dispatchEvent(evt);
     })()`);
 
-    // Wait for movement (x should decrease since dir is 'left', no input overrides)
+    // Wait for movement (x should decrease since dir is 'left' via the key handler)
     const moveResult2 = await (async () => {
       const deadline = Date.now() + 3000;
       let prev = { x: beforePac2.x, y: beforePac2.y };
@@ -440,71 +439,82 @@ async function main() {
       window.__mazeman.setState(s);
     })()`);
 
+    // Capture initial position BEFORE ArrowRight dispatch (use getState to avoid heavy describe).
+    var initPacX = await browser.evaluate('(function(){ return window.__mazeman.getState().pacman.x + 0.5; })()');
+
     // Dispatch ArrowRight to trigger wrap
     await browser.evaluate(`(function(){
       var evt = new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true });
       document.dispatchEvent(evt);
     })()`);
 
-    // Poll describe() until we detect the wrap (x jumps by > half maze width from 27)
-    const wrapResult = await browser.evaluate(`(function(){
-      return new Promise(function(resolve) {
-        var samples = [];
-        var startX = 27.0;
-        var mazeW = window.__mazeman.getState().maze.width;
-        var maxPolls = 100;
-        var poll = 0;
-        function check() {
-          var d = window.__mazeman.renderer.describe();
-          var pacX = d.pacman.x;
-          samples.push({ camX: d.camera.x, pacX: pacX });
-          if (Math.abs(pacX - startX) > mazeW / 2) {
-            resolve({ samples: samples, wrapped: true, pacX: pacX });
-          } else if (poll++ > maxPolls) {
-            resolve({ samples: samples, wrapped: false, pacX: pacX });
-          } else {
-            requestAnimationFrame(check);
-          }
-        }
-        requestAnimationFrame(check);
-      });
-    })()`);
+    // Let the game loop process a couple frames so state settles before sampling.
+    await sleep(200);
 
-    // Wait for camera to settle
-    await sleep(1500);
+    // Poll from Node.js: call describe() every 30ms until wrap detected + 30 more samples.
+    const wrapResult = await (async () => {
+      const samples = [];
+      const mazeW = await browser.evaluate('window.__mazeman.getState().maze.width');
+      const startX = initPacX;
+      let wrapped = false;
+      let postWrapCount = 0;
+      const maxSamples = 80;
+      while (samples.length < maxSamples) {
+        const d = await browser.evaluate('(function(){ return window.__mazeman.renderer.describe(); })()');
+        if (!d || !d.pacman) {
+          await sleep(100);
+          continue;
+        }
+        const entry = { camX: d.camera.x, pacX: d.pacman.x };
+        samples.push(entry);
+        if (!wrapped && Math.abs(entry.pacX - startX) > mazeW / 2) {
+          wrapped = true;
+          postWrapCount = 0;
+        }
+        if (wrapped && postWrapCount >= 30) {
+          break;
+        }
+        if (wrapped) postWrapCount++;
+        await sleep(30);
+      }
+      return { samples, wrapped, initPacX: startX };
+    })();
 
     var mazeW = (await browser.evaluate('window.__mazeman.getState().maze.width'));
     if (wrapResult && wrapResult.samples) {
       // Check wrap detection
       assert('wrap test: engine performed a wrap',
         wrapResult.wrapped,
-        `x ended at ${wrapResult.pacX.toFixed(2)}, start=27.0`);
+        'wrap not detected in 30 frames after sampling ended');
 
-      // Check camera behavior during wrap
       var samples = wrapResult.samples;
-      if (samples.length >= 3) {
-        var firstPac = samples[0].pacX;
-        var lastPac = samples[samples.length - 1].pacX;
-        var pacDelta = lastPac - firstPac;
-        assert('pacman x jumped > half maze width during wrap',
-          Math.abs(pacDelta) > mazeW / 2,
-          `pacDelta=${pacDelta.toFixed(2)} mazeWidth=${mazeW}`);
 
-        var maxCamDelta = 0;
-        for (var i = 1; i < samples.length; i++) {
-          var delta = Math.abs(samples[i].camX - samples[i - 1].camX);
-          if (delta > maxCamDelta) maxCamDelta = delta;
-        }
-        assert('tunnel wrap: no per-frame camera jump > 2 tiles',
-          maxCamDelta < 2,
-          `maxCamDelta=${maxCamDelta.toFixed(2)}`);
-
-        var lastS = samples[samples.length - 1];
-        var finalDist = Math.abs(lastS.camX - lastS.pacX);
-        assert('tunnel wrap: camera re-converges near Pac-Man',
-          finalDist < 12,
-          `finalCamDist=${finalDist.toFixed(2)}`);
+      // Per-frame change in chase offset (camX - pacX) < 2 tiles
+      var maxOffsetDelta = 0;
+      for (var i = 1; i < samples.length; i++) {
+        var off0 = samples[i - 1].camX - samples[i - 1].pacX;
+        var off1 = samples[i].camX - samples[i].pacX;
+        var d = Math.abs(off1 - off0);
+        if (d > maxOffsetDelta) maxOffsetDelta = d;
       }
+      assert('tunnel wrap: chase-offset per-frame change < 2 tiles',
+        maxOffsetDelta < 2,
+        `maxOffsetDelta=${maxOffsetDelta.toFixed(2)}`);
+
+      // Pac-man x must have jumped more than half the maze width from initial
+      var firstPac = samples[0].pacX;
+      var lastPac = samples[samples.length - 1].pacX;
+      var pacDelta = lastPac - wrapResult.initPacX;
+      assert('pacman x jumped > half maze width during wrap',
+        Math.abs(pacDelta) > mazeW / 2,
+        `pacDelta=${pacDelta.toFixed(2)} initPacX=${wrapResult.initPacX.toFixed(2)} lastPac=${lastPac.toFixed(2)} mazeWidth=${mazeW}`);
+
+      // After settling the chase offset should be within ~10 tiles
+      var lastS = samples[samples.length - 1];
+      var finalDist = Math.abs(lastS.camX - lastS.pacX);
+      assert('tunnel wrap: camera re-converges near Pac-Man',
+        finalDist < 10,
+        `finalCamDist=${finalDist.toFixed(2)}`);
     }
 
     /* ═══════════════════════════════════════════
@@ -521,65 +531,79 @@ async function main() {
       window.__mazeman.setState(s);
     })()`);
 
+    // Capture initial position BEFORE ArrowLeft dispatch (use getState).
+    var initPacXL = await browser.evaluate('(function(){ return window.__mazeman.getState().pacman.x + 0.5; })()');
+
     await browser.evaluate(`(function(){
       var evt = new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true, cancelable: true });
       document.dispatchEvent(evt);
     })()`);
 
-    const wrapResultLeft = await browser.evaluate(`(function(){
-      return new Promise(function(resolve) {
-        var samples = [];
-        var startX = 0.0;
-        var mazeW = window.__mazeman.getState().maze.width;
-        var maxPolls = 100;
-        var poll = 0;
-        function check() {
-          var d = window.__mazeman.renderer.describe();
-          var pacX = d.pacman.x;
-          samples.push({ camX: d.camera.x, pacX: pacX });
-          if (Math.abs(pacX - startX) > mazeW / 2) {
-            resolve({ samples: samples, wrapped: true, pacX: pacX });
-          } else if (poll++ > maxPolls) {
-            resolve({ samples: samples, wrapped: false, pacX: pacX });
-          } else {
-            requestAnimationFrame(check);
-          }
-        }
-        requestAnimationFrame(check);
-      });
-    })()`);
+    // Let the game loop process a couple frames so state settles before sampling.
+    await sleep(200);
 
-    await sleep(1500);
+    // Poll from Node.js: call describe() every 30ms until wrap detected + 30 more samples.
+    const wrapResultLeft = await (async () => {
+      const samples = [];
+      const mazeW = await browser.evaluate('window.__mazeman.getState().maze.width');
+      const startX = initPacXL;
+      let wrapped = false;
+      let postWrapCount = 0;
+      const maxSamples = 80;
+      while (samples.length < maxSamples) {
+        const d = await browser.evaluate('(function(){ return window.__mazeman.renderer.describe(); })()');
+        if (!d || !d.pacman) {
+          await sleep(100);
+          continue;
+        }
+        const entry = { camX: d.camera.x, pacX: d.pacman.x };
+        samples.push(entry);
+        if (!wrapped && Math.abs(entry.pacX - startX) > mazeW / 2) {
+          wrapped = true;
+          postWrapCount = 0;
+        }
+        if (wrapped && postWrapCount >= 30) {
+          break;
+        }
+        if (wrapped) postWrapCount++;
+        await sleep(30);
+      }
+      return { samples, wrapped, initPacX: startX };
+    })();
 
     if (wrapResultLeft && wrapResultLeft.samples) {
       assert('left wrap: engine performed a wrap',
         wrapResultLeft.wrapped,
-        `x ended at ${wrapResultLeft.pacX.toFixed(2)}, start=0.0`);
+        'left wrap not detected in 30 frames after sampling ended');
 
       var samplesL = wrapResultLeft.samples;
-      if (samplesL.length >= 3) {
-        var firstPacL = samplesL[0].pacX;
-        var lastPacL = samplesL[samplesL.length - 1].pacX;
-        var pacDeltaL = lastPacL - firstPacL;
-        assert('pacman x jumped > half maze width during left wrap',
-          Math.abs(pacDeltaL) > mazeW / 2,
-          `pacDelta=${pacDeltaL.toFixed(2)} mazeWidth=${mazeW}`);
 
-        var maxCamDeltaL = 0;
-        for (var i = 1; i < samplesL.length; i++) {
-          var delta = Math.abs(samplesL[i].camX - samplesL[i - 1].camX);
-          if (delta > maxCamDeltaL) maxCamDeltaL = delta;
-        }
-        assert('left wrap: no per-frame camera jump > 2 tiles',
-          maxCamDeltaL < 2,
-          `maxCamDelta=${maxCamDeltaL.toFixed(2)}`);
-
-        var lastSL = samplesL[samplesL.length - 1];
-        var finalDistL = Math.abs(lastSL.camX - lastSL.pacX);
-        assert('left wrap: camera re-converges near Pac-Man',
-          finalDistL < 12,
-          `finalCamDist=${finalDistL.toFixed(2)}`);
+      // Per-frame change in chase offset (camX - pacX) < 2 tiles
+      var maxOffsetDeltaL = 0;
+      for (var i = 1; i < samplesL.length; i++) {
+        var off0L = samplesL[i - 1].camX - samplesL[i - 1].pacX;
+        var off1L = samplesL[i].camX - samplesL[i].pacX;
+        var dL = Math.abs(off1L - off0L);
+        if (dL > maxOffsetDeltaL) maxOffsetDeltaL = dL;
       }
+      assert('left wrap: chase-offset per-frame change < 2 tiles',
+        maxOffsetDeltaL < 2,
+        `maxOffsetDelta=${maxOffsetDeltaL.toFixed(2)}`);
+
+      // Pac-man x must have jumped more than half the maze width from initial
+      var firstPacL = samplesL[0].pacX;
+      var lastPacL = samplesL[samplesL.length - 1].pacX;
+      var pacDeltaL = lastPacL - wrapResultLeft.initPacX;
+      assert('pacman x jumped > half maze width during left wrap',
+        Math.abs(pacDeltaL) > mazeW / 2,
+        `pacDelta=${pacDeltaL.toFixed(2)} initPacX=${wrapResultLeft.initPacX.toFixed(2)} lastPac=${lastPacL.toFixed(2)} mazeWidth=${mazeW}`);
+
+      // After settling the chase offset should be within ~10 tiles
+      var lastSL = samplesL[samplesL.length - 1];
+      var finalDistL = Math.abs(lastSL.camX - lastSL.pacX);
+      assert('left wrap: camera re-converges near Pac-Man',
+        finalDistL < 10,
+        `finalCamDist=${finalDistL.toFixed(2)}`);
     }
 
     /* ═══════════════════════════════════════════

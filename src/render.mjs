@@ -173,19 +173,22 @@ export function createRenderer(container, cameraMode) {
   const pupilGeo = new THREE.SphereGeometry(0.04, 6, 4);
   const pupilMat = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.5 });
 
+  /* Pac-Man eyes — placed on the front surface of the body (z≈0.38 vs body surface z≈0.37). */
+  const pmEyeGeo  = new THREE.SphereGeometry(0.10, 8, 6);
+  const pmPupilGeo = new THREE.SphereGeometry(0.05, 6, 4);
   const leftEye = new THREE.Group();
-  const lw = new THREE.Mesh(eyeGeo, eyeWhiteMat);
-  const lp = new THREE.Mesh(pupilGeo, pupilMat);
-  lp.position.z = 0.06;
+  const lw = new THREE.Mesh(pmEyeGeo, eyeWhiteMat);
+  const lp = new THREE.Mesh(pmPupilGeo, pupilMat);
+  lp.position.z = 0.07;
   leftEye.add(lw, lp);
-  leftEye.position.set(-0.12, 0.22, 0.28);
+  leftEye.position.set(-0.12, 0.22, 0.39);
 
   const rightEye = new THREE.Group();
-  const rw = new THREE.Mesh(eyeGeo, eyeWhiteMat);
-  const rp = new THREE.Mesh(pupilGeo, pupilMat);
-  rp.position.z = 0.06;
+  const rw = new THREE.Mesh(pmEyeGeo, eyeWhiteMat);
+  const rp = new THREE.Mesh(pmPupilGeo, pupilMat);
+  rp.position.z = 0.07;
   rightEye.add(rw, rp);
-  rightEye.position.set(0.12, 0.22, 0.28);
+  rightEye.position.set(0.12, 0.22, 0.39);
 
   pacmanGroup.add(leftEye, rightEye);
 
@@ -206,26 +209,30 @@ export function createRenderer(container, cameraMode) {
     /* FIX: single material shared by body AND skirt */
     const bodyMat = new THREE.MeshStandardMaterial({
       color: col, roughness: 0.5, metalness: 0.1,
+      emissive: col, emissiveIntensity: 0.25,
     });
     const body = new THREE.Mesh(bodyGeo, bodyMat);
     body.position.y = 0.15;
     gGroup.add(body);
 
-    /* Skirt: short cylinder — shares bodyMat (not bodyMat.clone()) */
-    const skirtGeo = new THREE.CylinderGeometry(0.38, 0.35, 0.15, 12);
+    /* Skirt: taller flared cylinder — shares bodyMat (not bodyMat.clone()) */
+    const skirtGeo = new THREE.CylinderGeometry(0.39, 0.42, 0.25, 16);
     const skirt = new THREE.Mesh(skirtGeo, bodyMat);
     skirt.position.y = -0.05;
     gGroup.add(skirt);
 
-    /* Eyes */
-    const eyeW = new THREE.Mesh(eyeGeo, eyeWhiteMat.clone());
-    eyeW.position.set(-0.12, 0.25, 0.28);
-    const eyeR = new THREE.Mesh(eyeGeo, eyeWhiteMat.clone());
-    eyeR.position.set(0.12, 0.25, 0.28);
-    const pupilW = new THREE.Mesh(pupilGeo, pupilMat.clone());
-    pupilW.position.set(-0.12, 0.25, 0.33);
-    const pupilR = new THREE.Mesh(pupilGeo, pupilMat.clone());
-    pupilR.position.set(0.12, 0.25, 0.33);
+    /* Eyes — placed on/outside body surface (z≈0.40 vs body surface z≈0.37 at that x,y).
+       Whites r=0.11, pupils r=0.05 so they're clearly visible from the chase view. */
+    const ghostEyeGeo   = new THREE.SphereGeometry(0.11, 8, 6);
+    const ghostPupilGeo = new THREE.SphereGeometry(0.05, 6, 4);
+    const eyeW = new THREE.Mesh(ghostEyeGeo, eyeWhiteMat.clone());
+    eyeW.position.set(-0.12, 0.22, 0.40);
+    const eyeR = new THREE.Mesh(ghostEyeGeo, eyeWhiteMat.clone());
+    eyeR.position.set(0.12, 0.22, 0.40);
+    const pupilW = new THREE.Mesh(ghostPupilGeo, pupilMat.clone());
+    pupilW.position.set(-0.12, 0.22, 0.45);
+    const pupilR = new THREE.Mesh(ghostPupilGeo, pupilMat.clone());
+    pupilR.position.set(0.12, 0.22, 0.45);
     gGroup.add(eyeW, eyeR, pupilW, pupilR);
 
     gGroup.userData.body        = body;
