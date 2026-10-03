@@ -180,6 +180,7 @@ export async function startChrome() {
     '--disable-gpu-compositing',
     '--use-gl=egl',
     '--enable-unsafe-swiftshader',
+    '--use-angle=swiftshader',
     '--ignore-gpu-blocklist',
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
