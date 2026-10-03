@@ -3,14 +3,14 @@
  *
  * Exports: createRenderer(container) → { sync(state, timeSeconds), describe(), three: { scene, camera, renderer } }
  *
- * - sync reads state and updates/draws the scene; never mutates state, contains no game rules.
- * - Rebuilds level meshes when state.maze.seed changes.
- * - Walls, ghost house, and doors come from state.maze.grid (static layout).
- * - Pellets and power pellets come from state.grid (live grid — eaten pellets become ' ').
- * - Fixed tilted perspective camera framing the whole maze.
- * - Handles window resize.
- * - Scene has grouped objects for level (walls, floor, pellets, doors, ghost house)
- *   so the next task can add pacmanGroup and ghostGroup without restructuring.
+ * - sync reads state and updates/draws the scene; never mutates state.
+ * - Pac-Man: yellow sphere body with real animated chomp (phiStart/phiLength wedge),
+ *   eyes, facing direction of travel.
+ * - Ghosts: four coloured rounded bodies with skirt and eyes;
+ *   mode-driven colours (frightened=blue, eaten=eyes only, flash near end).
+ *   Body and skirt share one material so colour changes propagate to both.
+ * - Camera: tilted chase camera following Pac-Man smoothly (dt-based lerp
+ *   with tunnel-wrap handling); also ?camera=overview for fixed frame.
  */
 
 import * as THREE from 'three';
@@ -19,17 +19,40 @@ import * as THREE from 'three';
 const WALL_H       = 1.0;
 const FLOOR_THICK  = 0.1;
 const PELLET_R     = 0.12;
-const POWER_R      = 0.28;                   // larger for visibility
+const POWER_R      = 0.28;
 const PELLET_Y     = PELLET_R + 0.06;
 const POWER_Y      = POWER_R + 0.06;
 
 const WALL_COLOR    = 0x1818aa;
-const WALL_EM       = 0x00eeff;               // bright cyan glow
+const WALL_EM       = 0x00eeff;
 const GHOUSE_COLOR  = 0x0e0e5e;
 const FLOOR_COLOR   = 0x08081a;
 const PELLET_COLOR  = 0xffee44;
-const POWER_EM      = 0xff22ff;               // hot magenta glow
+const POWER_EM      = 0xff22ff;
 const DOOR_COLOR    = 0xff55aa;
+
+/* Ghost colours */
+const GHOST_COLORS = {
+  blinky: '#ff0000',
+  pinky:  '#ffb8ff',
+  inky:   '#00ffff',
+  clyde:  '#ffb852',
+};
+const FRIGHT_COLOR = '#2121de';
+const FRIGHT_WHITE = '#ffffff';
+const FRIGHT_FLASH_THRESHOLD = 2.0;
+
+/* Pac-Man */
+const PACMAN_RADIUS   = 0.45;
+const PACMAN_COLOR    = 0xffff00;
+const MAX_MOUTH_ANGLE = 1.4;   // radians — how wide the mouth opens (visibly chomping)
+
+/* Camera */
+const OVERVIEW_POS   = { x: 14, y: 22, z: 40 };
+const OVERVIEW_TARGET = { x: 14, y: 0, z: 15.5 };
+const CHASE_BEHIND   = 8;
+const CHASE_ABOVE    = 10;
+const CHASE_LERP_RATE = 4.0;   // per-second smoothing rate (dt-based lerp)
 
 /* ── shared geometry / material caches ────────────────────────── */
 const wallGeo        = new THREE.BoxGeometry(1, WALL_H, 1);
@@ -50,18 +73,51 @@ const floorMat  = new THREE.MeshStandardMaterial({ color: FLOOR_COLOR, roughness
 const _m  = new THREE.Matrix4();
 const _p  = new THREE.Vector3();
 const _s  = new THREE.Vector3();
+const _q  = new THREE.Quaternion();
+const _up = new THREE.Vector3(0, 1, 0);
+
+/* Map a tile direction to the group's rotation.y so that local +Z
+   points in the travel direction (needed for the mouth wedge).
+   FIX (attempt 3): right=+PI/2, left=-PI/2 so local +Z → world +X for right. */
+function dirToRotY(dir) {
+  switch (dir) {
+    case 'right': return  Math.PI / 2;
+    case 'left':  return -Math.PI / 2;
+    case 'up':    return  Math.PI;
+    case 'down':  return  0;
+    default:      return  0;
+  }
+}
+
+/* Build a Pac-Man body: a sphere with a wedge (mouth) removed.
+   phiStart = π/2 + mouthAngle/2 so the wedge is centred on +Z
+   (the gap runs from π/2 to π/2 + mouthAngle).
+   phiLength = 2π - mouthAngle for the remaining body.            */
+function makePacBodyGeo(mouthAngle) {
+  return new THREE.SphereGeometry(
+    PACMAN_RADIUS, 24, 16,
+    Math.PI / 2 + mouthAngle / 2,
+    2 * Math.PI - mouthAngle,
+    0, Math.PI
+  );
+}
 
 /* ── public factory ───────────────────────────────────────────── */
-export function createRenderer(container) {
+export function createRenderer(container, cameraMode) {
+  if (cameraMode === undefined) cameraMode = 'chase';
 
-  /* ── scene ── */
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x050510);
 
-  /* ── camera (tilted perspective, framing the whole maze) ── */
+  /* ── camera ── */
   const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 250);
-  camera.position.set(14, 20, 38);
-  camera.lookAt(14, 0, 15.5);
+  if (cameraMode === 'overview') {
+    camera.position.set(OVERVIEW_POS.x, OVERVIEW_POS.y, OVERVIEW_POS.z);
+    camera.lookAt(OVERVIEW_TARGET.x, OVERVIEW_TARGET.y, OVERVIEW_TARGET.z);
+  } else {
+    camera.position.set(14, CHASE_ABOVE, 20);
+    camera.lookAt(14, 0, 16);
+  }
 
   /* ── renderer ── */
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -72,46 +128,128 @@ export function createRenderer(container) {
   /* ── lights ── */
   scene.add(new THREE.AmbientLight(0x404070, 2.0));
   scene.add(new THREE.AmbientLight(0x303060, 1.0));
-  const dir = new THREE.DirectionalLight(0xffffff, 1.2);
-  dir.position.set(14, 50, 30);
-  scene.add(dir);
+  const dl = new THREE.DirectionalLight(0xffffff, 1.2);
+  dl.position.set(14, 50, 30);
+  scene.add(dl);
 
   /* ── floor ── */
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.position.set(14, -FLOOR_THICK / 2, 15.5);
   scene.add(floor);
 
-  /* ── grouped level container (leaves room for pacmanGroup / ghostGroup) ── */
+  /* ── level container ── */
   const levelGroup = new THREE.Group();
   levelGroup.name = 'levelGroup';
   scene.add(levelGroup);
 
   /* ── meshes (built lazily) ── */
   let wallMesh       = null;
-  let edgeLines      = null;   // LineSegments — thin glowing edge lines on top of walls
+  let edgeLines      = null;
   let pelletMesh     = null;
   let powerMesh      = null;
   let ghMesh         = null;
   let doorMeshes     = [];
   let prevSeed       = null;
-
-  /* cached pellet positions: [[x,y,z], ...] */
-  let pelletPositions  = [];
-  let powerPositions   = [];
-
-  /* pellet count from live grid (for change detection) */
-  let prevPelletCount  = null;
-  let prevPowerCount   = null;
-
-  /* power pellet pulse state (stored so describe() returns real value) */
+  let pelletPositions = [];
+  let powerPositions  = [];
+  let prevPelletCount = null;
+  let prevPowerCount  = null;
   let _powerPelletScale = 0;
 
-  /* ── helpers ── */
+  /* ── Pac-Man group ── */
+  const pacmanGroup = new THREE.Group();
+  scene.add(pacmanGroup);
+
+  const pacBodyMat = new THREE.MeshStandardMaterial({
+    color: PACMAN_COLOR, roughness: 0.4, metalness: 0.1,
+  });
+  let _pacBodyGeo = makePacBodyGeo(0);   // closed mouth
+  const pacBody = new THREE.Mesh(_pacBodyGeo, pacBodyMat);
+  pacmanGroup.add(pacBody);
+
+  /* Eyes */
+  const eyeGeo = new THREE.SphereGeometry(0.08, 8, 6);
+  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 });
+  const pupilGeo = new THREE.SphereGeometry(0.04, 6, 4);
+  const pupilMat = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.5 });
+
+  /* Pac-Man eyes — placed on the front surface of the body (z≈0.38 vs body surface z≈0.37). */
+  const pmEyeGeo  = new THREE.SphereGeometry(0.10, 8, 6);
+  const pmPupilGeo = new THREE.SphereGeometry(0.05, 6, 4);
+  const leftEye = new THREE.Group();
+  const lw = new THREE.Mesh(pmEyeGeo, eyeWhiteMat);
+  const lp = new THREE.Mesh(pmPupilGeo, pupilMat);
+  lp.position.z = 0.07;
+  leftEye.add(lw, lp);
+  leftEye.position.set(-0.12, 0.22, 0.39);
+
+  const rightEye = new THREE.Group();
+  const rw = new THREE.Mesh(pmEyeGeo, eyeWhiteMat);
+  const rp = new THREE.Mesh(pmPupilGeo, pupilMat);
+  rp.position.z = 0.07;
+  rightEye.add(rw, rp);
+  rightEye.position.set(0.12, 0.22, 0.39);
+
+  pacmanGroup.add(leftEye, rightEye);
+
+  /* ── Ghost groups ── */
+  const ghostGroups = {};
+  for (const gid of ['blinky', 'pinky', 'inky', 'clyde']) {
+    const gGroup = new THREE.Group();
+    scene.add(gGroup);
+    ghostGroups[gid] = gGroup;
+  }
+
+  for (const [gid, hexStr] of Object.entries(GHOST_COLORS)) {
+    const col = new THREE.Color(hexStr);
+    const gGroup = ghostGroups[gid];
+
+    /* Body: hemisphere-ish */
+    const bodyGeo = new THREE.SphereGeometry(0.4, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.6);
+    /* FIX: single material shared by body AND skirt */
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: col, roughness: 0.5, metalness: 0.1,
+      emissive: col, emissiveIntensity: 0.25,
+    });
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    body.position.y = 0.15;
+    gGroup.add(body);
+
+    /* Skirt: taller flared cylinder — shares bodyMat (not bodyMat.clone()) */
+    const skirtGeo = new THREE.CylinderGeometry(0.39, 0.42, 0.25, 16);
+    const skirt = new THREE.Mesh(skirtGeo, bodyMat);
+    skirt.position.y = -0.05;
+    gGroup.add(skirt);
+
+    /* Eyes — placed on/outside body surface (z≈0.40 vs body surface z≈0.37 at that x,y).
+       Whites r=0.11, pupils r=0.05 so they're clearly visible from the chase view. */
+    const ghostEyeGeo   = new THREE.SphereGeometry(0.11, 8, 6);
+    const ghostPupilGeo = new THREE.SphereGeometry(0.05, 6, 4);
+    const eyeW = new THREE.Mesh(ghostEyeGeo, eyeWhiteMat.clone());
+    eyeW.position.set(-0.12, 0.22, 0.40);
+    const eyeR = new THREE.Mesh(ghostEyeGeo, eyeWhiteMat.clone());
+    eyeR.position.set(0.12, 0.22, 0.40);
+    const pupilW = new THREE.Mesh(ghostPupilGeo, pupilMat.clone());
+    pupilW.position.set(-0.12, 0.22, 0.45);
+    const pupilR = new THREE.Mesh(ghostPupilGeo, pupilMat.clone());
+    pupilR.position.set(0.12, 0.22, 0.45);
+    gGroup.add(eyeW, eyeR, pupilW, pupilR);
+
+    gGroup.userData.body        = body;
+    gGroup.userData.skirt       = skirt;
+    gGroup.userData.eyes        = [eyeW, eyeR, pupilW, pupilR];
+    gGroup.userData.bodyMat     = bodyMat;
+    gGroup.userData.normalColor = col;
+  }
+
+  /* ── helper: clear level meshes ── */
   function clearLevel() {
     const clear = meshes => {
       if (!meshes) return;
       if (meshes.isInstancedMesh) { levelGroup.remove(meshes); meshes.dispose(); }
-      else if (Array.isArray(meshes)) { meshes.forEach(m => { levelGroup.remove(m); m.geometry?.dispose(); m.material?.dispose(); }); }
+      else if (Array.isArray(meshes)) {
+        meshes.forEach(m => { levelGroup.remove(m); m.geometry?.dispose(); m.material?.dispose(); });
+      }
       else if (meshes.isLineSegments) { levelGroup.remove(meshes); meshes.geometry.dispose(); }
       else { levelGroup.remove(meshes); meshes.dispose(); }
     };
@@ -125,97 +263,77 @@ export function createRenderer(container) {
     prevSeed = null;
   }
 
-  /* Position helper: x=col (0..27), z=row (0..30), y=height */
+  /* ── helper: position ── */
   function pos(x, y, z) { _p.set(x + 0.5, y, z + 0.5); }
 
-  /* ── build thin edge lines for the top face of wall tiles that border non-wall ── */
+  /* ── helper: thin edge lines ── */
   function buildEdgeLines(wallPositions, grid, W, H) {
-    /* Only draw edges where a wall tile borders a non-wall tile (or the grid boundary).
-       Inset by 0.03 from corners to avoid segment overlap at junctions. */
     const inset = 0.03;
     const pts = [];
     for (const [col, row] of wallPositions) {
-      const cx = col + 0.5;
-      const cz = row + 0.5;
-      const y  = WALL_H;
-      const lo = inset;
-      const hi = 1 - inset;
-      const isN = (row === 0) || (grid[row - 1]?.[col] !== '#');
-      const isS = (row === H - 1) || (grid[row + 1]?.[col] !== '#');
-      const isE = (col === W - 1) || (grid[row]?.[col + 1] !== '#');
-      const isW = (col === 0) || (grid[row]?.[col - 1] !== '#');
-      if (isN) { pts.push(cx + hi, y, cz + lo,  cx - hi, y, cz + lo); }
-      if (isS) { pts.push(cx + hi, y, cz + hi,  cx - hi, y, cz + hi); }
-      if (isE) { pts.push(cx + hi, y, cz + hi,  cx + hi, y, cz - lo); }
-      if (isW) { pts.push(cx - hi, y, cz + hi,  cx - hi, y, cz - lo); }
+      const cx = col + 0.5, cz = row + 0.5, y = WALL_H;
+      const lo = inset, hi = 1 - inset;
+      if (row === 0 || grid[row - 1]?.[col] !== '#')
+        pts.push(cx+hi,y,cz+lo, cx-hi,y,cz+lo);
+      if (row === H-1 || grid[row+1]?.[col] !== '#')
+        pts.push(cx+hi,y,cz+hi, cx-hi,y,cz+hi);
+      if (col === W-1 || grid[row]?.[col+1] !== '#')
+        pts.push(cx+hi,y,cz+hi, cx+hi,y,cz-lo);
+      if (col === 0 || grid[row]?.[col-1] !== '#')
+        pts.push(cx-hi,y,cz+hi, cx-hi,y,cz-lo);
     }
     const buf = new Float32Array(pts);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(buf, 3));
-
-    const mat = new THREE.LineBasicMaterial({
-      color: WALL_EM,
-      transparent: true,
-      opacity: 0.9,
-    });
-    return new THREE.LineSegments(geo, mat);
+    return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+      color: WALL_EM, transparent: true, opacity: 0.9,
+    }));
   }
 
-  /* ── rebuild static layout from state.maze.grid ── */
+  /* ── rebuild static layout ── */
   function rebuild(state) {
-    const grid = state.maze.grid;
-    const W = state.maze.width;
-    const H = state.maze.height;
-
+    const grid = state.maze.grid, W = state.maze.width, H = state.maze.height;
     clearLevel();
 
-    /* ── count wall tiles ── */
     let wc = 0, gc = 0;
-    const wallPositions = []; // [col, row] for edge lines
+    const wallPositions = [];
     for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++) {
         if (grid[y][x] === '#') { wc++; wallPositions.push([x, y]); }
         if (grid[y][x] === 'G') gc++;
       }
 
-    /* ── wall blocks ── */
     if (wc > 0) {
       wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, wc);
       levelGroup.add(wallMesh);
       let wi = 0;
       for (const [x, y] of wallPositions) {
         pos(x, WALL_H / 2, y);
-        wallMesh.setMatrixAt(wi, _m.makeTranslation(_p.x, _p.y, _p.z));
-        wi++;
+        wallMesh.setMatrixAt(wi++, _m.makeTranslation(_p.x, _p.y, _p.z));
       }
       wallMesh.instanceMatrix.needsUpdate = true;
     }
 
-    /* ── thin glowing edge lines on top of walls (boundary only) ── */
     if (wc > 0) {
       edgeLines = buildEdgeLines(wallPositions, grid, W, H);
       levelGroup.add(edgeLines);
     }
 
-    /* ── ghost house ── */
     if (gc > 0) {
       ghMesh = new THREE.InstancedMesh(ghGeo, ghMat, gc);
       levelGroup.add(ghMesh);
       let gi = 0;
-      for (let y = 0; y < H; y++) {
-        for (let x = 0; x < W; x++) {
+      for (let y = 0; y < H; y++)
+        for (let x = 0; x < W; x++)
           if (grid[y][x] === 'G') {
             pos(x, (WALL_H - 0.05) / 2, y);
             ghMesh.setMatrixAt(gi++, _m.makeTranslation(_p.x, _p.y, _p.z));
           }
-        }
-      }
       ghMesh.instanceMatrix.needsUpdate = true;
     }
 
-    /* ── door ── */
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++)
         if (grid[y][x] === '-') {
           const dm = new THREE.Mesh(doorGeo, doorMat);
           pos(x, (WALL_H + 0.15) / 2, y);
@@ -223,18 +341,15 @@ export function createRenderer(container) {
           levelGroup.add(dm);
           doorMeshes.push(dm);
         }
-      }
-    }
 
-    /* ── pellets from LIVE grid (state.grid) ── */
+    /* pellets from LIVE grid */
     const liveGrid = state.grid;
     let pc = 0, poc = 0;
-    for (let y = 0; y < H; y++) {
+    for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++) {
         if (liveGrid[y][x] === '.') pc++;
         else if (liveGrid[y][x] === 'o') poc++;
       }
-    }
 
     if (pc > 0) {
       pelletMesh = new THREE.InstancedMesh(pelletGeo, pelletMat, pc);
@@ -248,7 +363,7 @@ export function createRenderer(container) {
     }
 
     let pi = 0, poi = 0;
-    for (let y = 0; y < H; y++) {
+    for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++) {
         const ch = liveGrid[y][x];
         if (ch === '.') {
@@ -267,29 +382,26 @@ export function createRenderer(container) {
           }
         }
       }
-    }
-    pelletMesh?.instanceMatrix && (pelletMesh.instanceMatrix.needsUpdate = true);
-    powerMesh?.instanceMatrix && (powerMesh.instanceMatrix.needsUpdate = true);
+    pelletMesh && (pelletMesh.instanceMatrix.needsUpdate = true);
+    powerMesh && (powerMesh.instanceMatrix.needsUpdate = true);
 
     prevPelletCount = pc;
     prevPowerCount  = poc;
     prevSeed        = state.maze.seed;
   }
 
-  /* ── update pellet visibility for same-seed changes ── */
+  /* ── update pellet visibility (during gameplay) ── */
   function updatePellets(state) {
     const grid = state.grid;
     const W = state.maze.width, H = state.maze.height;
 
     let pc = 0, poc = 0;
-    for (let y = 0; y < H; y++) {
+    for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++) {
         if (grid[y][x] === '.') pc++;
         else if (grid[y][x] === 'o') poc++;
       }
-    }
 
-    /* Rebuild pellet mesh if count changed */
     if (pc !== prevPelletCount) {
       if (pelletMesh) { levelGroup.remove(pelletMesh); pelletMesh.dispose(); }
       prevPelletCount = pc;
@@ -302,8 +414,8 @@ export function createRenderer(container) {
         pelletPositions = [];
       }
       let pi = 0;
-      for (let y = 0; y < H; y++) {
-        for (let x = 0; x < W; x++) {
+      for (let y = 0; y < H; y++)
+        for (let x = 0; x < W; x++)
           if (grid[y][x] === '.') {
             pos(x, PELLET_Y, y);
             if (pelletMesh) {
@@ -312,12 +424,9 @@ export function createRenderer(container) {
               pi++;
             }
           }
-        }
-      }
       pelletMesh && (pelletMesh.instanceMatrix.needsUpdate = true);
     }
 
-    /* Rebuild power pellet mesh if count changed */
     if (poc !== prevPowerCount) {
       if (powerMesh) { levelGroup.remove(powerMesh); powerMesh.dispose(); }
       prevPowerCount = poc;
@@ -330,8 +439,8 @@ export function createRenderer(container) {
         powerPositions = [];
       }
       let poi = 0;
-      for (let y = 0; y < H; y++) {
-        for (let x = 0; x < W; x++) {
+      for (let y = 0; y < H; y++)
+        for (let x = 0; x < W; x++)
           if (grid[y][x] === 'o') {
             pos(x, POWER_Y, y);
             if (powerMesh) {
@@ -340,51 +449,226 @@ export function createRenderer(container) {
               poi++;
             }
           }
-        }
-      }
       powerMesh && (powerMesh.instanceMatrix.needsUpdate = true);
     }
   }
 
-  /* ── public API: sync ── */
-  function sync(state, timeSeconds) {
+  /* ── sync Pac-Man ── */
+  function syncPacman(state, time) {
+    const pm = state.pacman;
+    if (!pm) return;
+
+    const wx = pm.x + 0.5, wz = pm.y + 0.5;
+    pacmanGroup.position.set(wx, PACMAN_RADIUS, wz);
+    pacmanGroup.rotation.y = dirToRotY(pm.dir);
+
+    /* Real chomp: rebuild sphere geometry with phiStart/phiLength wedge */
+    const chompPhase = (Math.sin(time * 10) + 1) / 2;       // 0 → 1
+    const mouthAngle = chompPhase * MAX_MOUTH_ANGLE;
+    const newGeo = makePacBodyGeo(mouthAngle);
+    pacBody.geometry = newGeo;       // Three.js finishes old geom first
+    _pacBodyGeo.dispose();           // then release old
+    _pacBodyGeo = newGeo;
+
+    // Eyes stay upright
+    leftEye.rotation.x = 0;  leftEye.rotation.z = 0;
+    rightEye.rotation.x = 0; rightEye.rotation.z = 0;
+  }
+
+  /* ── sync ghosts ── */
+  function syncGhosts(state, time) {
+    const ghosts = state.ghosts || [];
+    const frightTimer = state.frightTimer || 0;
+
+    for (const ghost of ghosts) {
+      const gGroup = ghostGroups[ghost.id];
+      if (!gGroup) continue;
+
+      // FIX: ensure group is visible when ghost reappears
+      gGroup.visible = true;
+
+      const wx = ghost.x + 0.5, wz = ghost.y + 0.5;
+      gGroup.position.set(wx, 0.35, wz);
+      gGroup.rotation.y = dirToRotY(ghost.dir);
+
+      const mode = ghost.mode || 'scatter';
+      const body = gGroup.userData.body;
+      const skirt = gGroup.userData.skirt;     // shares bodyMat
+      const eyes = gGroup.userData.eyes;
+      const bodyMat = gGroup.userData.bodyMat;
+
+      if (mode === 'eaten') {
+        body.visible = false;
+        skirt.visible = false;                  // hidden (same material as body)
+        eyes.forEach(e => { e.visible = true; });
+      } else {
+        body.visible = true;
+        skirt.visible = true;
+        eyes.forEach(e => { e.visible = true; });
+
+        if (mode === 'frightened') {
+          if (frightTimer > 0 && frightTimer <= FRIGHT_FLASH_THRESHOLD) {
+            const flashOn = Math.sin(time * 12) > 0;
+            bodyMat.color.set(flashOn ? FRIGHT_WHITE : FRIGHT_COLOR);
+          } else {
+            bodyMat.color.set(FRIGHT_COLOR);
+          }
+          bodyMat.emissive.setHex(0x000000);
+          bodyMat.emissiveIntensity = 0;
+        } else {
+          // normal (scatter / chase / house)
+          bodyMat.color.copy(gGroup.userData.normalColor);
+          bodyMat.emissive.setHex(0x000000);
+          bodyMat.emissiveIntensity = 0;
+        }
+      }
+    }
+
+    // Hide ghosts no longer in state
+    for (const gid of Object.keys(ghostGroups)) {
+      if (!ghosts.some(g => g.id === gid)) {
+        ghostGroups[gid].visible = false;
+      }
+    }
+  }
+
+  /* ── sync camera ── */
+  let _prevPacX = null;
+
+  function syncCamera(state, time, dt) {
+    const pm = state.pacman;
+    if (!pm) return;
+
+    const wx = pm.x + 0.5, wz = pm.y + 0.5;
+
+    if (cameraMode === 'overview') {
+      camera.position.set(OVERVIEW_POS.x, OVERVIEW_POS.y, OVERVIEW_POS.z);
+      camera.lookAt(OVERVIEW_TARGET.x, OVERVIEW_TARGET.y, OVERVIEW_TARGET.z);
+      _prevPacX = wx;
+      return;
+    }
+
+    // Chase camera
+    const dir = pm.dir || 'down';
+    let behindX = 0, behindZ = 0;
+    switch (dir) {
+      case 'right': behindX = -CHASE_BEHIND; break;
+      case 'left':  behindX = CHASE_BEHIND;  break;
+      case 'up':    behindZ = CHASE_BEHIND;  break;
+      case 'down':  behindZ = -CHASE_BEHIND; break;
+    }
+
+    let targetX = wx + behindX;
+    let targetZ = wz + behindZ;
+    const targetY = CHASE_ABOVE;
+
+    // Tunnel-wrap handling: detect Pac-Man's own x jump (|pacman.x - prevPacX| > width/2).
+    // Shift camera.position.x by the SAME SIGNED DELTA as Pac-Man so the chase
+    // offset is preserved through the wrap and the lerp continues seamlessly.
+    // targetX must NOT be shifted — it is computed fresh from Pac-Man's new
+    // position each frame; shifting it would corrupt the chase offset.
+    if (_prevPacX !== null) {
+      const pacDx = wx - _prevPacX;
+      if (Math.abs(pacDx) > state.maze.width / 2) {
+        camera.position.x += pacDx;
+      }
+    }
+    _prevPacX = wx;
+
+    // dt-based lerp
+    const k = 1 - Math.exp(-CHASE_LERP_RATE * dt);
+    camera.position.x += (targetX - camera.position.x) * k;
+    camera.position.y += (targetY - camera.position.y) * k;
+    camera.position.z += (targetZ - camera.position.z) * k;
+
+    camera.lookAt(wx, 0.3, wz);
+  }
+
+  /* ── public sync ── */
+  let stateRef = null;
+  let _prevTime = 0;
+
+  function doSync(state, timeSeconds) {
+    const dt = _prevTime ? (timeSeconds - _prevTime) : 0;
+    _prevTime = timeSeconds;
+
     if (prevSeed === null || prevSeed !== state.maze.seed) {
       rebuild(state);
     } else {
       updatePellets(state);
     }
 
-    /* ── power pellet pulse — real scale on instances ── */
+    // Power-pellet pulse
     const pulse = 1.0 + 0.35 * Math.sin(timeSeconds * 5.0);
     _powerPelletScale = pulse;
 
     if (powerMesh && powerMesh.count > 0) {
       for (let i = 0; i < powerMesh.count; i++) {
         const p = powerPositions[i];
-        /* scale then translate: the mesh is scaled by pulse and placed at (p[0],p[1],p[2]) */
         _m.makeScale(pulse, pulse, pulse);
         _m.setPosition(p[0], p[1], p[2]);
         powerMesh.setMatrixAt(i, _m);
       }
       powerMesh.instanceMatrix.needsUpdate = true;
-      /* Also pulse emissive for extra visibility */
       powerMat.emissiveIntensity = 1.5 + 1.5 * Math.sin(timeSeconds * 5.0);
     }
+
+    syncPacman(state, timeSeconds);
+    syncGhosts(state, timeSeconds);
+    syncCamera(state, timeSeconds, dt);
 
     renderer.render(scene, camera);
   }
 
-  /* ── public API: describe ── */
-  let stateRef = null;
+  function sync(state, timeSeconds) {
+    stateRef = state;
+    doSync(state, timeSeconds);
+  }
 
+  /* ── public describe ── */
   function describe() {
+    const pm = stateRef ? stateRef.pacman : null;
+    const ghosts = stateRef ? stateRef.ghosts || [] : [];
+
+    const ghostDescs = [];
+    for (const g of ghosts) {
+      const gGroup = ghostGroups[g.id];
+      let color = '#000000';
+      let bodyVisible = true;
+
+      if (gGroup) {
+        const body = gGroup.userData.body;
+        const skirt = gGroup.userData.skirt;
+        const mat = gGroup.userData.bodyMat;
+        if (mat) {
+          color = '#' + mat.color.getHexString();
+        }
+        // bodyVisible = BOTH body AND skirt must be visible
+        bodyVisible = body && body.visible && skirt && skirt.visible;
+      } else {
+        const col = new THREE.Color(GHOST_COLORS[g.id] || '#888888');
+        color = '#' + col.getHexString();
+      }
+
+      ghostDescs.push({ id: g.id, color, bodyVisible });
+    }
+
+    // Read Pac-Man position and facing from the actual group, not recomputed from state
+    const pacPos = pacmanGroup ? pacmanGroup.position : null;
+    // Expose the group's rotation.y so the world forward axis can be verified
+    const pacRotY = pacmanGroup ? pacmanGroup.rotation.y : (pm ? dirToRotY(pm.dir) : 0);
+
     return {
-      seed: stateRef ? stateRef.maze.seed : null,
-      wallMeshes: wallMesh ? wallMesh.count : 0,
-      pellets: pelletMesh ? pelletMesh.count : 0,
+      seed:         stateRef ? stateRef.maze.seed : null,
+      wallMeshes:   wallMesh ? wallMesh.count : 0,
+      pellets:      pelletMesh ? pelletMesh.count : 0,
       powerPellets: powerMesh ? powerMesh.count : 0,
-      powerPelletScale: _powerPelletScale !== 0 ? _powerPelletScale : 0,
-      camera: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      powerPelletScale: _powerPelletScale,
+      pacman:       pacPos ? { x: pacPos.x, z: pacPos.z, facingRotY: pacRotY } : (pm ? { x: pm.x + 0.5, z: pm.y + 0.5, facingRotY: dirToRotY(pm.dir) } : null),
+      ghosts:       ghostDescs,
+      camera:       { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      cameraMode:   cameraMode,
+      _lastPacX:    _prevPacX,
     };
   }
 
@@ -397,9 +681,5 @@ export function createRenderer(container) {
   }
   window.addEventListener('resize', onResize);
 
-  return {
-    sync(state, timeSeconds) { stateRef = state; sync(state, timeSeconds); },
-    describe() { return describe(); },
-    three: { scene, camera, renderer },
-  };
+  return { sync, describe, three: { scene, camera, renderer } };
 }
