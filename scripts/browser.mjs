@@ -4,9 +4,10 @@
  * Uses Node's built-in `fetch` and global `WebSocket` to drive Chrome
  * over the Chrome DevTools Protocol (CDP).
  *
- * IMPORTANT: The browser-level WebSocket only supports Target/Browser domains.
- * To use Runtime/Page domains we must create a new page target and connect
- * to its page-level WebSocket.
+ * IMPORTANT: For reliable page-level CDP (Runtime/Page domains), we use the
+ * HTTP `/json/new` PUT endpoint to create page targets and connect to their
+ * WebSocket URLs. This avoids the browser WebSocket Target.createTarget
+ * compatibility issues on newer Chrome versions.
  *
  * Usage:
  *   const browser = await startChrome(serverPort)
@@ -33,11 +34,17 @@ function findBrowser() {
 
   if (os === 'win32') {
     const local = process.env.LOCALAPPDATA || join(process.env.USERPROFILE || '', 'AppData', 'Local');
+    const programFiles = process.env.PROGRAMFILES || 'C:\\Program Files';
+    const programFilesX86 = process.env['PROGRAMFILES(X86)'] || join(programFiles, 'x86');
     candidates.push(
       join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
       join(local, 'Google', 'Chrome Beta', 'Application', 'chrome.exe'),
       join(local, 'Google', 'Chrome Canary', 'Application', 'chrome.exe'),
       join(local, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
     );
   } else if (os === 'darwin') {
     candidates.push(
@@ -114,8 +121,10 @@ export async function startChrome(serverPort) {
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
-    '--disable-software-rasterizer',
     '--disable-dev-shm-usage',
+    '--enable-unsafe-swiftshader',
+    '--use-angle=swiftshader',
+    '--ignore-gpu-blocklist',
     '--no-sandbox',
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
@@ -150,75 +159,143 @@ export async function startChrome(serverPort) {
   });
 
   // Wait for debug port
-  let browserWsUrl = null;
   for (let i = 0; i < 50; i++) {
     await new Promise(r => setTimeout(r, 500));
     try {
       const r = await fetch(`http://127.0.0.1:${debugPort}/json/version`, { signal: AbortSignal.timeout(2000) });
-      if (r.ok) {
-        const j = await r.json();
-        browserWsUrl = j.webSocketDebuggerUrl;
-        break;
-      }
+      if (r.ok) break;
     } catch {}
   }
 
-  if (!browserWsUrl) {
-    browserProc.kill();
-    await rm(userDataDir, { recursive: true, force: true }).catch(() => {});
-    throw new Error(`Chrome debug port ${debugPort} did not respond`);
-  }
+  /* ── attach page target using Target API on browser WS ── */
+  const browserWsUrl = await (async () => {
+    for (let i = 0; i < 50; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      try {
+        const r = await fetch(`http://127.0.0.1:${debugPort}/json/version`, { signal: AbortSignal.timeout(2000) });
+        if (r.ok) return (await r.json()).webSocketDebuggerUrl;
+      } catch {}
+    }
+    return null;
+  })();
 
-  // Connect to browser ws and create a page target
-  const browserWs = new WebSocket(browserWsUrl);
-  await new Promise((resolve, reject) => {
-    browserWs.addEventListener('open', resolve, { once: true });
-    browserWs.addEventListener('error', reject, { once: true });
-    setTimeout(() => reject(new Error('browser ws connect timeout')), 15000);
-  });
+  // Try Target API on browser WS first (setDiscoverTargets + attach)
+  let pageWs = null;
+  let pageTargetId = null;
 
-  // Create page target
-  const createResult = await cdpSend(browserWs, 'Target.createTarget', {
-    url: 'data:text/html,<h1>ready</h1>',
-  });
-  const pageTargetId = createResult?.targetId;
-  if (!pageTargetId) {
-    browserWs.close();
-    browserProc.kill();
-    await rm(userDataDir, { recursive: true, force: true }).catch(() => {});
-    throw new Error('Failed to create page target');
-  }
+  if (browserWsUrl) {
+    const bws = new WebSocket(browserWsUrl);
+    await new Promise((resolve, reject) => {
+      bws.addEventListener('open', resolve, { once: true });
+      bws.addEventListener('error', reject, { once: true });
+      setTimeout(() => reject(new Error('browser ws timeout')), 8000);
+    });
 
-  // Poll /json/list to get the page's WebSocket URL
-  let pageWsUrl = null;
-  for (let i = 0; i < 15; i++) {
-    await new Promise(r => setTimeout(r, 400));
+    // Try to create a page target via browser WS
     try {
-      const lr = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(2000) });
-      const targets = await lr.json();
-      const pg = targets.find(t => t.id === pageTargetId);
-      if (pg?.webSocketDebuggerUrl) { pageWsUrl = pg.webSocketDebuggerUrl; break; }
-    } catch {}
+      // First set DiscoverTargets so we can find the target
+      await new Promise((resolve, reject) => {
+        const id = 1;
+        let settled = false;
+        const handler = event => {
+          if (settled) return;
+          try {
+            const msg = JSON.parse(event.data.toString());
+            if (msg.id === id) {
+              settled = true;
+              bws.removeEventListener('message', handler);
+              clearTimeout(tmo);
+              resolve(msg);
+            }
+          } catch {}
+        };
+        const tmo = setTimeout(() => { settled = true; bws.removeEventListener('message', handler); reject(new Error('setAutoAttach timeout')); }, 5000);
+        bws.addEventListener('message', handler);
+        bws.send(JSON.stringify({ id, method: 'Target.setAutoAttach', params: { autoAttach: true, waitForDebuggerOnStart: false, flatten: true } }));
+      });
+
+      // Create target
+      const createResult = await new Promise((resolve, reject) => {
+        const id = 2;
+        let settled = false;
+        const handler = event => {
+          if (settled) return;
+          try {
+            const msg = JSON.parse(event.data.toString());
+            if (msg.id === id) {
+              settled = true;
+              bws.removeEventListener('message', handler);
+              clearTimeout(tmo);
+              resolve(msg);
+            }
+          } catch {}
+        };
+        const tmo = setTimeout(() => { settled = true; bws.removeEventListener('message', handler); reject(new Error('createTarget timeout')); }, 10000);
+        bws.addEventListener('message', handler);
+        bws.send(JSON.stringify({ id, method: 'Target.createTarget', params: { url: `http://localhost:${serverPort}/_ready_` } }));
+      });
+
+      pageTargetId = createResult?.targetId;
+
+      // Wait for page WS URL
+      if (pageTargetId) {
+        for (let i = 0; i < 15; i++) {
+          await new Promise(r => setTimeout(r, 500));
+          const lr = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+          const targets = await lr.json();
+          const pg = targets.find(t => t.id === pageTargetId && t.webSocketDebuggerUrl);
+          if (pg) {
+            pageWs = new WebSocket(pg.webSocketDebuggerUrl);
+            await new Promise((resolve, reject) => {
+              pageWs.addEventListener('open', resolve, { once: true });
+              pageWs.addEventListener('error', reject, { once: true });
+              setTimeout(() => reject(new Error('page ws timeout')), 5000);
+            });
+            break;
+          }
+        }
+      }
+    } catch (e) {
+      console.error('[browser] Target API failed:', e.message, 'falling back to /json/new');
+    } finally {
+      try { bws.close(); } catch {}
+    }
   }
 
-  if (!pageWsUrl) {
-    browserWs.close();
+  // Fallback: use /json/new HTTP endpoint
+  if (!pageWs) {
+    let pageTarget = null;
+    for (let i = 0; i < 3; i++) {
+      try {
+        const resp = await fetch(`http://127.0.0.1:${debugPort}/json/new`, {
+          method: 'PUT',
+          body: `http://localhost:${serverPort}/_ready_`,
+          headers: { 'content-type': 'text/plain' },
+        });
+        pageTarget = await resp.json();
+        if (pageTarget?.webSocketDebuggerUrl) break;
+      } catch {}
+    }
+
+    if (pageTarget?.webSocketDebuggerUrl) {
+      pageWs = new WebSocket(pageTarget.webSocketDebuggerUrl);
+      await new Promise((resolve, reject) => {
+        pageWs.addEventListener('open', resolve, { once: true });
+        pageWs.addEventListener('error', reject, { once: true });
+        setTimeout(() => reject(new Error('page ws timeout')), 8000);
+      });
+    }
+  }
+
+  if (!pageWs) {
     browserProc.kill();
     await rm(userDataDir, { recursive: true, force: true }).catch(() => {});
-    throw new Error('Could not find page WebSocket URL');
+    throw new Error('Could not create page target');
   }
 
-  // Connect to PAGE ws (where Runtime/Page domains live)
-  const pageWs = new WebSocket(pageWsUrl);
-  await new Promise((resolve, reject) => {
-    pageWs.addEventListener('open', resolve, { once: true });
-    pageWs.addEventListener('error', reject, { once: true });
-    setTimeout(() => reject(new Error('page ws connect timeout')), 8000);
-  });
-
-  // Enable domains on page ws
-  await cdpSend(pageWs, 'Runtime.enable');
-  await cdpSend(pageWs, 'Page.enable');
+  // Enable CDP domains (essential for navigation, evaluation etc.)
+  try { await cdpSend(pageWs, 'Runtime.enable'); } catch {}
+  try { await cdpSend(pageWs, 'Page.enable'); } catch {}
 
   /* collect console errors and exceptions */
   const consoleErrors = [];
@@ -245,16 +322,14 @@ export async function startChrome(serverPort) {
 
   /* ── public helpers ── */
   async function open(path, { width = 1280, height = 720 } = {}) {
-    // Clear pending messages
     pendingMsgs = [];
     pageWs.__loadFired = false;
 
     await cdpSend(pageWs, 'Page.navigate', { url: `http://localhost:${serverPort}${path}` });
 
-    // Wait for load event or timeout
+    // Wait for load event
     const start = Date.now();
     while (Date.now() - start < 15000) {
-      // Drain pending messages
       await new Promise(r => setTimeout(r, 100));
       if (pageWs.__loadFired || pendingMsgs.some(m => m.method === 'Page.loadEventFired')) break;
     }
@@ -290,10 +365,9 @@ export async function startChrome(serverPort) {
   async function close() {
     try {
       if (pageTargetId) {
-        try { await cdpSend(browserWs, 'Target.closeTarget', { targetId: pageTargetId }); } catch {}
+        try { await cdpSend(browserWs || null, 'Target.closeTarget', { targetId: pageTargetId }); } catch {}
       }
     } catch {}
-    try { browserWs.close(); } catch {}
     try { pageWs.close(); } catch {}
     try { browserProc.kill(); } catch {}
     try { await rm(userDataDir, { recursive: true, force: true }); } catch {}
