@@ -22,29 +22,97 @@ const OUT_DIR = join(process.cwd(), 'showcase');
 /* ── wait for the Three.js scene to be fully rendered ── */
 async function waitReady(browser) {
   const deadline = Date.now() + 30_000;
-  let ready = false;
   while (Date.now() < deadline) {
     try {
-      const hasMazeman = await browser.evaluate('typeof window.__mazeman !== "undefined"');
-      if (hasMazeman) {
-        const hasRenderer = await browser.evaluate(
-          '!!window.__mazeman.renderer && typeof window.__mazeman.renderer.describe === "function"'
-        );
-        if (hasRenderer) {
-          // Let the first rAF fire (initial render)
-          await new Promise(r => setTimeout(r, 300));
-          // Wait a couple more frames for ghosts/Pac-Man to be drawn
-          await new Promise(r => setTimeout(r, 500));
-          ready = true;
-          break;
-        }
+      /* 0. window.__mazeman must exist */
+      const hasMazeman = await browser.evaluate(
+        'typeof window.__mazeman !== "undefined"'
+      );
+      if (!hasMazeman) {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
       }
+
+      /* 1. renderer object with describe() */
+      const hasRenderer = await browser.evaluate(
+        '!!window.__mazeman.renderer && typeof window.__mazeman.renderer.describe === "function"'
+      );
+      if (!hasRenderer) {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+
+      /* 2. Three.js canvas exists and is at least 320×240 */
+      const canvasSize = JSON.parse(
+        await browser.evaluate(
+          'JSON.stringify({ w: document.querySelector("canvas").width, h: document.querySelector("canvas").height })'
+        )
+      );
+      if (!canvasSize || canvasSize.w < 320 || canvasSize.h < 240) {
+        /* canvas not yet created — wait for renderer to create it */
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+
+      /* 3. Camera aspect is roughly correct (within 15% of target) */
+      const camAspect = JSON.parse(
+        await browser.evaluate(
+          'JSON.stringify(window.__mazeman.renderer.three.camera.aspect)'
+        )
+      );
+      if (typeof camAspect !== 'number') {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+      const targetAspect = 1280 / 720;
+      if (Math.abs(camAspect - targetAspect) / targetAspect > 0.15) {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+
+      /* 4. Renderer.describe() returns valid scene data */
+      const desc = JSON.parse(
+        await browser.evaluate(
+          'JSON.stringify(window.__mazeman.renderer.describe())'
+        )
+      );
+      if (!desc || !desc.wallMeshes) {
+        /* maze hasn't been built yet — wait for first sync cycle */
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+
+      /* 5. Maze has been built (wallMeshes > 0, pellets exist) */
+      if (desc.wallMeshes <= 0 || desc.pellets <= 0) {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+
+      /* 6. All four ghosts are present and visible */
+      if (desc.ghosts.length !== 4) {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+      const allGhostsVisible = desc.ghosts.every(g => g.bodyVisible);
+      if (!allGhostsVisible) {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+
+      /* 7. Pac-Man is present */
+      if (!desc.pacman) {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+
+      /* All checks passed — scene is fully ready */
+      return;
     } catch {
       /* keep trying */
     }
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 300));
   }
-  if (!ready) throw new Error('Scene never became ready within 30 s');
+  throw new Error('Scene never became ready within 30 s');
 }
 
 /* ── main ── */

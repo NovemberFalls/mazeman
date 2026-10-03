@@ -11,7 +11,9 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { RULES } from '../src/rules.mjs';
 
 const OUT = join(process.cwd(), 'showcase');
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -40,19 +42,9 @@ async function sha256(name) {
 }
 
 /* ──────────────────────────────────────────────
- * Expected rule ids from src/rules.mjs RULES
+ * Expected rule ids — imported from src/rules.mjs
  * ────────────────────────────────────────────── */
-const RULE_IDS = [
-  'size',
-  'symmetric',
-  'connected',
-  'noDeadEnds',
-  'oneTunnel',
-  'ghostHouse',
-  'powerPellets',
-  'pelletCount',
-  'noOpenBlocks',
-];
+const RULE_IDS = RULES.map(r => r.id);
 
 /* ──────────────────────────────────────────────
  * Tests

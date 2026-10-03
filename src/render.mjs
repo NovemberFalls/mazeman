@@ -110,7 +110,13 @@ export function createRenderer(container, cameraMode) {
   scene.background = new THREE.Color(0x050510);
 
   /* ── camera ── */
-  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 250);
+  const camera = new THREE.PerspectiveCamera(
+    60,
+    container.clientWidth / container.clientHeight,
+    0.1,
+    250,
+  );
+  camera.updateProjectionMatrix();
   if (cameraMode === 'overview') {
     camera.position.set(OVERVIEW_POS.x, OVERVIEW_POS.y, OVERVIEW_POS.z);
     camera.lookAt(OVERVIEW_TARGET.x, OVERVIEW_TARGET.y, OVERVIEW_TARGET.z);

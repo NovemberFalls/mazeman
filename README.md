@@ -36,7 +36,7 @@ Try seeds **1, 7, 42, 256, 777, 1000** to see distinct layouts.
 Run `npm run invariants` to verify that **every one of 1000 seeds** passes all nine generator rules:
 
 ```
-size: 1000/1000  Grid is 31×28 using only legal tile characters
+size: 1000/1000  Grid is 31x28 using only legal tile characters
 symmetric: 1000/1000  Every tile is horizontally symmetric
 connected: 1000/1000  All walkable tiles reachable from spawn via flood fill
 noDeadEnds: 1000/1000  Every walkable tile has ≥ 2 walkable neighbours
@@ -44,7 +44,7 @@ oneTunnel: 1000/1000  Exactly one tunnel row on the outer border
 ghostHouse: 1000/1000  Valid ghost house rectangle with door
 powerPellets: 1000/1000  Exactly four power pellets in corner quadrants
 pelletCount: 1000/1000  Dot pellet count between 220 and 260 inclusive
-noOpenBlocks: 1000/1000  No 2×2 block of walkable tiles
+noOpenBlocks: 1000/1000  No 2×2 block of walkable tiles (corridors one tile wide)
 ALL: 1000/1000
 ```
 
