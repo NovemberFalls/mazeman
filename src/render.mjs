@@ -153,107 +153,82 @@ export function createRenderer(container, cameraMode) {
 
   /* ── Pac-Man group ── */
   const pacmanGroup = new THREE.Group();
+  pacmanGroup.name = 'pacmanGroup';
   scene.add(pacmanGroup);
 
-  /* Body: complete sphere (mouth closed when jaws are together) */
-  const pacBodyGeo = new THREE.SphereGeometry(PACMAN_RADIUS, 24, 16);
+  /* Pac-Man body materials / geometries (shared) */
   const pacBodyMat = new THREE.MeshStandardMaterial({
     color: PACMAN_COLOR, roughness: 0.4, metalness: 0.1,
   });
-  const pacBody = new THREE.Mesh(pacBodyGeo, pacBodyMat);
-  pacmanGroup.add(pacBody);
 
-  /* ── jaw construction ── */
-  /* buildJaws returns { upper, lower, upperCap, lowerCap } with old geometries disposed.
-     Each jaw is a hemisphere whose flat face is on the XZ plane (normal = ±Z).
-     The jaws rotate about local X: upper by +mouthAngle/2, lower by -mouthAngle/2. */
-  function buildJaws(mouthAngle) {
-    const upper = new THREE.Group();
-    const lower = new THREE.Group();
+  /* ── jaws (built ONCE, rotated each frame) ── */
+  /* Upper jaw: hemisphere (theta 0..π/2) flat face in XZ plane at y=0,
+     curved part extends toward +Y.  A negative rotation about X tilts
+     the front edge backward (mouth opens up-and-back, opening faces +Z). */
+  const upper = new THREE.Group();
+  const upperMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(PACMAN_RADIUS, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+    pacBodyMat,
+  );
+  upperMesh.rotation.x = Math.PI / 2;              // flat face in XZ, curved toward +Y
+  upper.add(upperMesh);
 
-    /* Upper jaw: hemisphere from equator (y=0) up to +y pole */
-    const upperMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(PACMAN_RADIUS, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2),
-      pacBodyMat,
-    );
-    upperMesh.rotation.x = Math.PI / 2;       // flat face in XZ plane, curved part +y
-    upper.add(upperMesh);
+  /* Dark disc cap — closes the flat face of the upper jaw so the mouth interior
+     is not see-through. */
+  const upperCap = new THREE.Mesh(
+    new THREE.CircleGeometry(PACMAN_RADIUS, 24),
+    new THREE.MeshStandardMaterial({ color: PACMAN_DARK, roughness: 0.8, side: THREE.DoubleSide }),
+  );
+  upperCap.rotation.x = Math.PI / 2;               // disc in XZ plane
+  upper.add(upperCap);
 
-    /* Upper disc cap (dark — closes the mouth interior) */
-    const upperCap = new THREE.Mesh(
-      new THREE.CircleGeometry(PACMAN_RADIUS, 24),
-      new THREE.MeshStandardMaterial({ color: PACMAN_DARK, roughness: 0.8, side: THREE.DoubleSide }),
-    );
-    upperCap.rotation.x = Math.PI / 2;         // disc in XZ plane
-    upper.add(upperCap);
+  /* Lower jaw: hemisphere (theta π/2..π) flat face in XZ plane at y=0,
+     curved part extends toward -Y.  A positive rotation about X tilts
+     the front edge backward toward +Z. */
+  const lower = new THREE.Group();
+  const lowerMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(PACMAN_RADIUS, 24, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2),
+    pacBodyMat,
+  );
+  lowerMesh.rotation.x = Math.PI / 2;              // flat face in XZ, curved toward -Y
+  lower.add(lowerMesh);
 
-    /* Lower jaw: hemisphere from equator down to -y pole */
-    const lowerMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(PACMAN_RADIUS, 24, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2),
-      pacBodyMat,
-    );
-    lowerMesh.rotation.x = Math.PI / 2;        // flat face in XZ plane, curved part -y
-    lower.add(lowerMesh);
+  /* Dark disc cap for the lower jaw. */
+  const lowerCap = new THREE.Mesh(
+    new THREE.CircleGeometry(PACMAN_RADIUS, 24),
+    new THREE.MeshStandardMaterial({ color: PACMAN_DARK, roughness: 0.8, side: THREE.DoubleSide }),
+  );
+  lowerCap.rotation.x = Math.PI / 2;               // disc in XZ plane
+  lower.add(lowerCap);
 
-    /* Lower disc cap (dark) */
-    const lowerCap = new THREE.Mesh(
-      new THREE.CircleGeometry(PACMAN_RADIUS, 24),
-      new THREE.MeshStandardMaterial({ color: PACMAN_DARK, roughness: 0.8, side: THREE.DoubleSide }),
-    );
-    lowerCap.rotation.x = Math.PI / 2;         // disc in XZ plane
-    lower.add(lowerCap);
-
-    /* Dispose old jaw components */
-    const jawState = pacmanGroup.userData.jawState;
-    if (jawState) {
-      if (jawState.upperMesh) { jawState.upperMesh.geometry.dispose(); }
-      if (jawState.upperCap)  { jawState.upperCap.geometry?.dispose(); }
-      if (jawState.lowerMesh) { jawState.lowerMesh.geometry.dispose(); }
-      if (jawState.lowerCap)  { jawState.lowerCap.geometry?.dispose(); }
-      if (jawState.upperMesh) pacmanGroup.remove(jawState.upperMesh);
-      if (jawState.upperCap)  pacmanGroup.remove(jawState.upperCap);
-      if (jawState.lowerMesh) pacmanGroup.remove(jawState.lowerMesh);
-      if (jawState.lowerCap)  pacmanGroup.remove(jawState.lowerCap);
-    }
-
-    /* Cache references for future disposal */
-    pacmanGroup.userData.jawState = { upperMesh, upperCap, lowerMesh, lowerCap };
-
-    return { upper, upperMesh, upperCap, lower, lowerMesh, lowerCap };
-  }
-
-  /* ── eyes ── */
+  /* Eye components (shared geometry / materials). */
   const pmEyeGeo  = new THREE.SphereGeometry(0.10, 8, 6);
   const pmPupilGeo = new THREE.SphereGeometry(0.05, 6, 4);
   const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 });
   const pupilMat = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.5 });
 
-  /* Create eye groups — positions are set after buildJaws (we attach to upper jaw) */
-  function createEyeGroup(x) {
-    const eye = new THREE.Group();
+  /* Left eye group — placed on the upper jaw surface. */
+  const leftEye = new THREE.Group();
+  {
     const white = new THREE.Mesh(pmEyeGeo, eyeWhiteMat);
     const pupil = new THREE.Mesh(pmPupilGeo, pupilMat);
-    pupil.position.z = 0.08;    // pupil faces forward (+Z)
-    eye.add(white, pupil);
-    eye.position.x = x;
-    return eye;
+    pupil.position.z = 0.08;
+    leftEye.add(white, pupil);
   }
+  leftEye.position.set(-0.15, 0.28, 0.15);   // x = ±0.15, y > 0 on upper jaw, z behind mouth
 
-  /* Build jaws first */
-  let jaws = buildJaws(0);
+  /* Right eye group — mirrored. */
+  const rightEye = new THREE.Group();
+  {
+    const white = new THREE.Mesh(pmEyeGeo, eyeWhiteMat);
+    const pupil = new THREE.Mesh(pmPupilGeo, pupilMat);
+    pupil.position.z = 0.08;
+    rightEye.add(white, pupil);
+  }
+  rightEye.position.set(0.15, 0.28, 0.15);
 
-  /* Position eyes on the upper jaw (will be rotated with it) */
-  const eyeY = 0.28;
-  const eyeZ = 0.15;
-  const leftEye  = createEyeGroup(-0.15);
-  leftEye.position.y = eyeY;
-  leftEye.position.z = eyeZ;
-  jaws.upper.add(leftEye);
-
-  const rightEye = createEyeGroup(0.15);
-  rightEye.position.y = eyeY;
-  rightEye.position.z = eyeZ;
-  jaws.upper.add(rightEye);
+  upper.add(leftEye, rightEye);
+  pacmanGroup.add(upper, lower);
 
   /* ── Ghost groups ── */
   const ghostGroups = {};
@@ -525,27 +500,13 @@ export function createRenderer(container, cameraMode) {
     pacmanGroup.position.set(wx, PACMAN_RADIUS, wz);
     pacmanGroup.rotation.y = dirToRotY(pm.dir);
 
-    /* Real chomp: rotate jaws about local X */
+    /* Chomp: rotate jaws about local X each frame.
+       Upper jaw rotation.x = −mouthAngle/2, lower jaw = +mouthAngle/2.
+       upper.rotation.x is the mouthAngle value for describe(). */
     const chompPhase = (Math.sin(time * 10) + 1) / 2;       // 0 → 1
     const mouthAngle = chompPhase * MAX_MOUTH_ANGLE;
-    const halfAngle  = mouthAngle / 2;
-
-    /* Build jaws fresh each frame (mouth angle changes every frame) */
-    jaws = buildJaws(mouthAngle);
-
-    /* Position and rotate the jaws */
-    jaws.upper.rotation.x =  halfAngle;   // upper jaw opens up
-    jaws.lower.rotation.x = -halfAngle;   // lower jaw drops down
-
-    /* ── eye positions in local space (read from eye groups) ── */
-    const eyesLocal = [
-      { x: leftEye.position.x, y: leftEye.position.y, z: leftEye.position.z },
-      { x: rightEye.position.x, y: rightEye.position.y, z: rightEye.position.z },
-    ];
-
-    /* Cache for describe() — update each frame since mouthAngle changes */
-    pacmanGroup.userData._mouthAngle = mouthAngle;
-    pacmanGroup.userData._eyesLocal = eyesLocal;
+    upper.rotation.x = -mouthAngle / 2;
+    lower.rotation.x =  mouthAngle / 2;
   }
 
   /* ── sync ghosts ── */
@@ -726,9 +687,23 @@ export function createRenderer(container, cameraMode) {
     // Expose the group's rotation.y so the world forward axis can be verified
     const pacRotY = pacmanGroup ? pacmanGroup.rotation.y : (pm ? dirToRotY(pm.dir) : 0);
 
-    // Mouth info from jaw state
-    const mouthAngle = pacmanGroup ? pacmanGroup.userData._mouthAngle || 0 : 0;
-    const eyesLocal  = pacmanGroup ? pacmanGroup.userData._eyesLocal || null : null;
+    // Mouth info read from real jaw group rotations
+    const mouthAngle = Math.abs(upper.rotation.x) * 2;
+    // Eyes: find eye groups by walking the scene hierarchy under upper jaw.
+    // Each eye group has exactly 2 children (white + pupil), so we identify them.
+    // Their position is in upper's local space, which equals Pac-Man's local space
+    // when the mouth is closed (upper.rotation.x === 0).
+    const eyesLocal = (() => {
+      const result = [];
+      const children = upper.children;
+      for (const child of children) {
+        if (child.isGroup && child.children.length === 2) {
+          child.updateWorldMatrix(true, false);
+          result.push({ x: child.position.x, y: child.position.y, z: child.position.z });
+        }
+      }
+      return result.length === 2 ? result : null;
+    })();
 
     return {
       seed:         stateRef ? stateRef.maze.seed : null,

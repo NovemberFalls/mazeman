@@ -653,6 +653,8 @@ async function main() {
         - mouthAngle seen above 0.5 and below 0.2 within 2 s
         - two eyes with x of opposite sign and equal size, both y > 0
         - each eye angle atan2(y, z) > MAX_MOUTH_ANGLE/2 + 0.15 (= 0.85 rad)
+        - upper/lower jaw rotation.x equals ±mouthAngle/2
+        - eye groups reachable from scene (ancestor chain valid)
         ═══════════════════════════════════════════ */
     console.log('\nValidating Pac-Man mouth and eyes …');
 
@@ -678,44 +680,80 @@ async function main() {
       return angles;
     })();
 
-    if (mouthSample.length > 0) {
-      const aboveHalf = mouthSample.some(a => a > 0.5);
-      const belowTwo = mouthSample.some(a => a < 0.2);
-      assert('mouthAngle seen above 0.5 while chomping', aboveHalf,
-        `max=${Math.max(...mouthSample).toFixed(3)}`);
-      assert('mouthAngle seen below 0.2 while chomping', belowTwo,
-        `min=${Math.min(...mouthSample).toFixed(3)}`);
-    }
+    /* No guard — always assert even if sample is empty */
+    const aboveHalf = mouthSample.some(a => a > 0.5);
+    const belowTwo = mouthSample.some(a => a < 0.2);
+    assert('mouthAngle seen above 0.5 while chomping', aboveHalf,
+      mouthSample.length > 0 ? `max=${Math.max(...mouthSample).toFixed(3)}` : 'no samples');
+    assert('mouthAngle seen below 0.2 while chomping', belowTwo,
+      mouthSample.length > 0 ? `min=${Math.min(...mouthSample).toFixed(3)}` : 'no samples');
 
-    /* Eye checks: read from describe() when mouth is closed-ish */
+    /* Jaw-rotation check: verify mouthAngle is read from real scene state.
+       Read upper and lower rotation.x plus mouthAngle from describe(). */
+    const descJawRot = await browser.evaluate(`(function(){
+      var d = window.__mazeman.renderer.describe();
+      var ug = window.__mazeman.renderer.three.scene.getObjectByName('pacmanGroup').children[0];
+      var lg = window.__mazeman.renderer.three.scene.getObjectByName('pacmanGroup').children[1];
+      return {
+        mouthAngle: d.mouthAngle,
+        upperRotX: ug ? ug.rotation.x : null,
+        lowerRotX: lg ? lg.rotation.x : null,
+      };
+    })()`);
+    assert('upper jaw rotation.x ≈ −mouthAngle/2',
+      descJawRot.upperRotX !== null &&
+        Math.abs(descJawRot.upperRotX - (-descJawRot.mouthAngle / 2)) < 0.1,
+      `upperRotX=${descJawRot.upperRotX} mouthAngle/2=${(descJawRot.mouthAngle/2).toFixed(3)}`);
+    assert('lower jaw rotation.x ≈ +mouthAngle/2',
+      descJawRot.lowerRotX !== null &&
+        Math.abs(descJawRot.lowerRotX - (descJawRot.mouthAngle / 2)) < 0.1,
+      `lowerRotX=${descJawRot.lowerRotX} mouthAngle/2=${(descJawRot.mouthAngle/2).toFixed(3)}`);
+
+    /* Eye checks: read from describe() — no guard, always assert */
     const descEyes = await browser.evaluate('(function(){return window.__mazeman.renderer.describe()})()');
-    if (descEyes && descEyes.eyes) {
-      const eyes = descEyes.eyes;
-      assert('two eyes present', eyes && eyes.length === 2,
-        `got ${eyes ? eyes.length : 'null'}`);
-      if (eyes && eyes.length === 2) {
-        const e0 = eyes[0], e1 = eyes[1];
-        const xOppSign = (e0.x > 0) !== (e1.x > 0);
-        const xEqualSize = Math.abs(Math.abs(e0.x) - Math.abs(e1.x)) < 0.01;
-        assert('eyes have x of opposite sign', xOppSign,
-          `x0=${e0.x} x1=${e1.x}`);
-        assert('eyes have x of equal size', xEqualSize,
-          `|x0|=${Math.abs(e0.x).toFixed(3)} |x1|=${Math.abs(e1.x).toFixed(3)}`);
-        assert('both eyes on upper half (y > 0)',
-          e0.y > 0 && e1.y > 0,
-          `y0=${e0.y} y1=${e1.y}`);
+    const eyes = descEyes ? descEyes.eyes : null;
+    assert('two eyes present', eyes && eyes.length === 2,
+      `got ${eyes ? eyes.length : 'null'}`);
+    if (eyes && eyes.length === 2) {
+      const e0 = eyes[0], e1 = eyes[1];
+      const xOppSign = (e0.x > 0) !== (e1.x > 0);
+      const xEqualSize = Math.abs(Math.abs(e0.x) - Math.abs(e1.x)) < 0.01;
+      assert('eyes have x of opposite sign', xOppSign,
+        `x0=${e0.x} x1=${e1.x}`);
+      assert('eyes have x of equal size', xEqualSize,
+        `|x0|=${Math.abs(e0.x).toFixed(3)} |x1|=${Math.abs(e1.x).toFixed(3)}`);
+      assert('both eyes on upper half (y > 0)',
+        e0.y > 0 && e1.y > 0,
+        `y0=${e0.y} y1=${e1.y}`);
 
-        /* Eye angle test: atan2(y, z) > MAX_MOUTH_ANGLE/2 + 0.15 = 0.85 */
-        const MAX_MOUTH_ANGLE = 1.4;
-        const threshold = MAX_MOUTH_ANGLE / 2 + 0.15;
-        const a0 = Math.atan2(e0.y, e0.z);
-        const a1 = Math.atan2(e1.y, e1.z);
-        assert(`eye 0 angle ${a0.toFixed(3).padStart(8)} > ${threshold}`, a0 > threshold,
-          `atan2(y,z)=${a0.toFixed(3)} threshold=${threshold.toFixed(3)}`);
-        assert(`eye 1 angle ${a1.toFixed(3).padStart(8)} > ${threshold}`, a1 > threshold,
-          `atan2(y,z)=${a1.toFixed(3)} threshold=${threshold.toFixed(3)}`);
-      }
+      /* Eye angle test: atan2(y, z) > MAX_MOUTH_ANGLE/2 + 0.15 = 0.85 */
+      const MAX_MOUTH_ANGLE = 1.4;
+      const threshold = MAX_MOUTH_ANGLE / 2 + 0.15;
+      const a0 = Math.atan2(e0.y, e0.z);
+      const a1 = Math.atan2(e1.y, e1.z);
+      assert(`eye 0 angle ${a0.toFixed(3).padStart(8)} > ${threshold}`, a0 > threshold,
+        `atan2(y,z)=${a0.toFixed(3)} threshold=${threshold.toFixed(3)}`);
+      assert(`eye 1 angle ${a1.toFixed(3).padStart(8)} > ${threshold}`, a1 > threshold,
+        `atan2(y,z)=${a1.toFixed(3)} threshold=${threshold.toFixed(3)}`);
     }
+
+    /* Ancestor-chain check: eye groups must be reachable from the scene.
+       Walk from scene → pacmanGroup → upper jaw → eye children. */
+    const ancestorCheck = await browser.evaluate(`(function(){
+      var scene = window.__mazeman.renderer.three.scene;
+      var pg = scene.getObjectByName('pacmanGroup');
+      if (!pg) return false;
+      var upper = pg.children[0];
+      if (!upper || !upper.children) return false;
+      var found = 0;
+      for (var i = 0; i < upper.children.length; i++) {
+        var c = upper.children[i];
+        if (c.isGroup && c.children && c.children.length === 2) found++;
+      }
+      return found === 2;
+    })()`);
+    assert('eye groups reachable from scene (ancestor chain valid)', ancestorCheck,
+      'eye groups not found under upper jaw in scene');
 
     /* ═══════════════════════════════════════════
        Summary

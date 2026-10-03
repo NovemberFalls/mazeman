@@ -107,8 +107,7 @@ Changes made by hand after the build, from play-testing:
 
 - The follow camera used to swing behind Pac-Man's heading, which made the keys feel inverted. It now stays on one side.
 - Turns felt unresponsive. Late turns now count, each key press is sent to the game once, and the camera follows more tightly.
-- Pac-Man's mouth now opens up and down and his eyes sit above it.
-- This fix was built by the framework.
+- Pac-Man's mouth now opens up and down and his eyes sit above it — this fix was built by the framework.
 
 The review records for every step are in `qa/`.
 
