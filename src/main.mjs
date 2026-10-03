@@ -55,8 +55,10 @@ function loop(timestamp) {
   /* step the game (input.dir = null for now) */
   state = step(state, { dir: null }, dt);
 
-  /* sync renderer */
-  renderer.sync(state, t);
+  /* sync renderer (errors caught by window error handler) */
+  try { renderer.sync(state, t); } catch (e) {
+    errors.push('renderer: ' + (e?.message || String(e)));
+  }
 
   /* update HUD */
   updateHUD();

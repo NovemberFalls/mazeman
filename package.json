@@ -7,8 +7,5 @@
     "invariants": "node scripts/invariants.mjs",
     "start": "node scripts/serve.mjs",
     "smoke": "node scripts/smoke.mjs"
-  },
-  "dependencies": {
-    "playwright": "^1.63.0"
   }
 }

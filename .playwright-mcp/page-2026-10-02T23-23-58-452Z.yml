@@ -1,8 +1,0 @@
-- generic [ref=f2e1]:
-  - generic:
-    - generic:
-      - generic: SCORE 0
-      - generic: LEVEL 1
-    - generic:
-      - generic: LIVES 3
-      - generic: SEED 7
