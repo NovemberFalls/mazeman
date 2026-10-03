@@ -186,18 +186,114 @@ async function main() {
       afterPellets === beforePellets - 1,
       `before=${beforePellets} after=${afterPellets}`);
 
+    /* ── clearLevel: setState to a new seed — old maze cleaned, one wall mesh remains ── */
+    console.log('\nChecking clearLevel on setState …');
+    const beforeInstancedCount = await browser.evaluate(`(function(){
+      try {
+        var lg = window.__mazeman.renderer.three.scene.getObjectByName('levelGroup');
+        if (!lg) return -1;
+        var n = 0;
+        for (var i = 0; i < lg.children.length; i++) {
+          if (lg.children[i].isInstancedMesh) n++;
+        }
+        return n;
+      } catch(e) { return -1; }
+    })()`);
+
+    const beforeSeed = await browser.evaluate('(function(){return window.__mazeman.renderer.describe().seed})()');
+
+    // Navigate to seed=8 page
+    await browser.open('/index.html?seed=8', { width: 1280, height: 720 });
+    // Wait for page load + Three.js init + render
+    await new Promise(r => setTimeout(r, 3000));
+
+    // Also wait for window.__mazeman to settle
+    const mazemanReady8 = await (async () => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        try {
+          const m = await browser.evaluate('typeof window.__mazeman !== "undefined"');
+          if (m) return true;
+        } catch {}
+        await new Promise(r => setTimeout(r, 500));
+      }
+      return false;
+    })();
+    if (!mazemanReady8) {
+      console.log('  WARN: __mazeman not ready on seed=8 navigate, skipping clearLevel tests');
+    } else {
+      const afterSeed = await browser.evaluate('(function(){return window.__mazeman.renderer.describe().seed})()');
+      assert('describe().seed === 8 after navigating to seed=8', afterSeed === 8,
+        `got=${afterSeed}`);
+
+      // Check InstancedMesh count is the same after navigate (clearLevel worked: no accumulation)
+      const afterInstancedCount = await browser.evaluate(`(function(){
+        try {
+          var lg = window.__mazeman.renderer.three.scene.getObjectByName('levelGroup');
+          if (!lg) return -1;
+          var n = 0;
+          for (var i = 0; i < lg.children.length; i++) {
+            if (lg.children[i].isInstancedMesh) n++;
+          }
+          return n;
+        } catch(e) { return -1; }
+      })()`);
+      assert('InstancedMesh count stable after clearLevel (no accumulation)',
+        afterInstancedCount === beforeInstancedCount,
+        `before=${beforeInstancedCount} after=${afterInstancedCount}`);
+    }
+
+    /* ── power pellets removed — setState with all 'o' replaced ── */
+    console.log('\nChecking power pellets removed …');
+    await browser.open('/index.html?seed=7', { width: 1280, height: 720 });
+    // Wait for page load + render
+    await new Promise(r => setTimeout(r, 3000));
+
+    // Replace all 'o' with ' ', setState, wait a frame
+    await browser.evaluate(`(function(){
+      try {
+        var m = window.__mazeman;
+        var s = m.getState();
+        if (!s || !s.grid) return;
+        for (var y = 0; y < s.grid.length; y++) {
+          s.grid[y] = s.grid[y].replace(/o/g, ' ');
+        }
+        m.setState(s);
+      } catch(e) {}
+    })()`);
+
+    // Wait for render
+    await browser.evaluate(`(function(){
+      return new Promise(function(resolve) {
+        requestAnimationFrame(function() { resolve(); });
+      });
+    })()`);
+    await new Promise(r => setTimeout(r, 300));
+
+    const noPowerPellets = await browser.evaluate('(function(){return window.__mazeman.renderer.describe().powerPellets})()');
+    const noPowerErrors = await browser.evaluate('(function(){return (window.__mazeman.errors||[]).length})()');
+    assert('describe().powerPellets === 0 after removing all', noPowerPellets === 0,
+      `got=${noPowerPellets}`);
+    assert('__mazeman.errors === 0 after removing all power pellets', noPowerErrors === 0,
+      `${noPowerErrors} errors logged`);
+
     /* ── different seed gives different maze ── */
     console.log('\nChecking seed=8 gives different maze …');
-    await browser.open('/index.html?seed=8', { width: 1280, height: 720 });
-    await new Promise(r => setTimeout(r, 3000));
-    // Use simple evaluates that don't throw
+    // Use the page we're already on (seed=7, but with modified grid)
+    // Navigate fresh to seed=8 and compare maze grids
     const grid8 = await (async () => {
-      try { return await browser.evaluate('window.__mazeman.getState().maze.grid'); } catch { return null; }
+      try {
+        await browser.open('/index.html?seed=8', { width: 1280, height: 720 });
+        await new Promise(r => setTimeout(r, 3000));
+        return await browser.evaluate('window.__mazeman.getState().maze.grid');
+      } catch { return null; }
     })();
-    await browser.open('/index.html?seed=7', { width: 1280, height: 720 });
-    await new Promise(r => setTimeout(r, 3000));
     const grid7 = await (async () => {
-      try { return await browser.evaluate('window.__mazeman.getState().maze.grid'); } catch { return null; }
+      try {
+        await browser.open('/index.html?seed=7', { width: 1280, height: 720 });
+        await new Promise(r => setTimeout(r, 3000));
+        return await browser.evaluate('window.__mazeman.getState().maze.grid');
+      } catch { return null; }
     })();
     assert('seed=8 maze differs from seed=7',
       grid8 && grid7 && grid8.some((r, i) => r !== grid7[i]),

@@ -59,9 +59,9 @@ export function createRenderer(container) {
   scene.background = new THREE.Color(0x050510);
 
   /* ── camera (tilted perspective, framing the whole maze) ── */
-  const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 250);
-  camera.position.set(14, 18, 32);
-  camera.lookAt(14, 0, 14);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 250);
+  camera.position.set(14, 20, 38);
+  camera.lookAt(14, 0, 15.5);
 
   /* ── renderer ── */
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -181,7 +181,7 @@ export function createRenderer(container) {
     /* ── wall blocks ── */
     if (wc > 0) {
       wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, wc);
-      scene.add(wallMesh);
+      levelGroup.add(wallMesh);
       let wi = 0;
       for (const [x, y] of wallPositions) {
         pos(x, WALL_H / 2, y);
@@ -194,13 +194,13 @@ export function createRenderer(container) {
     /* ── thin glowing edge lines on top of walls ── */
     if (wc > 0) {
       edgeLines = buildEdgeLines(wallPositions);
-      scene.add(edgeLines);
+      levelGroup.add(edgeLines);
     }
 
     /* ── ghost house ── */
     if (gc > 0) {
       ghMesh = new THREE.InstancedMesh(ghGeo, ghMat, gc);
-      scene.add(ghMesh);
+      levelGroup.add(ghMesh);
       let gi = 0;
       for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
@@ -220,7 +220,7 @@ export function createRenderer(container) {
           const dm = new THREE.Mesh(doorGeo, doorMat);
           pos(x, (WALL_H + 0.15) / 2, y);
           dm.position.copy(_p);
-          scene.add(dm);
+          levelGroup.add(dm);
           doorMeshes.push(dm);
         }
       }
@@ -239,12 +239,12 @@ export function createRenderer(container) {
     if (pc > 0) {
       pelletMesh = new THREE.InstancedMesh(pelletGeo, pelletMat, pc);
       pelletPositions = [];
-      scene.add(pelletMesh);
+      levelGroup.add(pelletMesh);
     }
     if (poc > 0) {
       powerMesh = new THREE.InstancedMesh(powerGeo, powerMat, poc);
       powerPositions = [];
-      scene.add(powerMesh);
+      levelGroup.add(powerMesh);
     }
 
     let pi = 0, poi = 0;
@@ -253,19 +253,23 @@ export function createRenderer(container) {
         const ch = liveGrid[y][x];
         if (ch === '.') {
           pos(x, PELLET_Y, y);
-          pelletMesh?.setMatrixAt(pi, _m.makeTranslation(_p.x, _p.y, _p.z));
-          pelletPositions.push([_p.x, _p.y, _p.z]);
-          pi++;
+          if (pelletMesh) {
+            pelletMesh.setMatrixAt(pi, _m.makeTranslation(_p.x, _p.y, _p.z));
+            pelletPositions.push([_p.x, _p.y, _p.z]);
+            pi++;
+          }
         } else if (ch === 'o') {
           pos(x, POWER_Y, y);
-          powerMesh?.setMatrixAt(poi, _m.makeTranslation(_p.x, _p.y, _p.z));
-          powerPositions.push([_p.x, _p.y, _p.z]);
-          poi++;
+          if (powerMesh) {
+            powerMesh.setMatrixAt(poi, _m.makeTranslation(_p.x, _p.y, _p.z));
+            powerPositions.push([_p.x, _p.y, _p.z]);
+            poi++;
+          }
         }
       }
     }
-    pelletMesh?.instanceMatrix.needsUpdate && (pelletMesh.instanceMatrix.needsUpdate = true);
-    powerMesh?.instanceMatrix.needsUpdate && (powerMesh.instanceMatrix.needsUpdate = true);
+    pelletMesh?.instanceMatrix && (pelletMesh.instanceMatrix.needsUpdate = true);
+    powerMesh?.instanceMatrix && (powerMesh.instanceMatrix.needsUpdate = true);
 
     prevPelletCount = pc;
     prevPowerCount  = poc;
@@ -287,12 +291,12 @@ export function createRenderer(container) {
 
     /* Rebuild pellet mesh if count changed */
     if (pc !== prevPelletCount) {
-      if (pelletMesh) { scene.remove(pelletMesh); pelletMesh.dispose(); }
+      if (pelletMesh) { levelGroup.remove(pelletMesh); pelletMesh.dispose(); }
       prevPelletCount = pc;
       if (pc > 0) {
         pelletMesh = new THREE.InstancedMesh(pelletGeo, pelletMat, pc);
         pelletPositions = [];
-        scene.add(pelletMesh);
+        levelGroup.add(pelletMesh);
       } else {
         pelletMesh = null;
         pelletPositions = [];
@@ -302,23 +306,25 @@ export function createRenderer(container) {
         for (let x = 0; x < W; x++) {
           if (grid[y][x] === '.') {
             pos(x, PELLET_Y, y);
-            pelletMesh.setMatrixAt(pi, _m.makeTranslation(_p.x, _p.y, _p.z));
-            pelletPositions.push([_p.x, _p.y, _p.z]);
-            pi++;
+            if (pelletMesh) {
+              pelletMesh.setMatrixAt(pi, _m.makeTranslation(_p.x, _p.y, _p.z));
+              pelletPositions.push([_p.x, _p.y, _p.z]);
+              pi++;
+            }
           }
         }
       }
-      pelletMesh.instanceMatrix.needsUpdate = true;
+      pelletMesh && (pelletMesh.instanceMatrix.needsUpdate = true);
     }
 
     /* Rebuild power pellet mesh if count changed */
     if (poc !== prevPowerCount) {
-      if (powerMesh) { scene.remove(powerMesh); powerMesh.dispose(); }
+      if (powerMesh) { levelGroup.remove(powerMesh); powerMesh.dispose(); }
       prevPowerCount = poc;
       if (poc > 0) {
         powerMesh = new THREE.InstancedMesh(powerGeo, powerMat, poc);
         powerPositions = [];
-        scene.add(powerMesh);
+        levelGroup.add(powerMesh);
       } else {
         powerMesh = null;
         powerPositions = [];
@@ -328,13 +334,15 @@ export function createRenderer(container) {
         for (let x = 0; x < W; x++) {
           if (grid[y][x] === 'o') {
             pos(x, POWER_Y, y);
-            powerMesh.setMatrixAt(poi, _m.makeTranslation(_p.x, _p.y, _p.z));
-            powerPositions.push([_p.x, _p.y, _p.z]);
-            poi++;
+            if (powerMesh) {
+              powerMesh.setMatrixAt(poi, _m.makeTranslation(_p.x, _p.y, _p.z));
+              powerPositions.push([_p.x, _p.y, _p.z]);
+              poi++;
+            }
           }
         }
       }
-      powerMesh.instanceMatrix.needsUpdate = true;
+      powerMesh && (powerMesh.instanceMatrix.needsUpdate = true);
     }
   }
 
