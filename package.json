@@ -6,6 +6,7 @@
     "test": "node --test",
     "invariants": "node scripts/invariants.mjs",
     "start": "node scripts/serve.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:play": "node scripts/smoke-play.mjs"
   }
 }

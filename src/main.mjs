@@ -1,14 +1,16 @@
 /**
  * Mazeman entry point. Creates the game, runs the render loop,
- * updates the DOM HUD, and exposes window.__mazeman for tests.
+ * updates the DOM HUD, handles keyboard input, and exposes
+ * window.__mazeman for tests.
  */
 
 import { createGame, step } from './engine.mjs';
 import { createRenderer } from './render.mjs';
 
-/* ── read seed from URL ── */
+/* ── read URL params ── */
 const urlParams = new URLSearchParams(window.location.search);
 const seed = Math.max(1, parseInt(urlParams.get('seed'), 10) || 1);
+const cameraMode = urlParams.get('camera') === 'overview' ? 'overview' : 'chase';
 
 /* ── DOM refs ── */
 const container = document.getElementById('game-container');
@@ -16,9 +18,10 @@ const hudScore = document.getElementById('hud-score');
 const hudLives = document.getElementById('hud-lives');
 const hudLevel = document.getElementById('hud-level');
 const hudSeed  = document.getElementById('hud-seed');
+const gameOverEl = document.getElementById('game-over');
 
 /* ── renderer ── */
-const renderer = createRenderer(container);
+const renderer = createRenderer(container, cameraMode);
 
 /* ── game state ── */
 let state = createGame(seed);
@@ -29,7 +32,46 @@ function updateHUD() {
   hudLives.textContent = state.lives;
   hudLevel.textContent = state.level;
   hudSeed.textContent  = state.seed;
+
+  // Game-over overlay
+  if (state.status === 'gameover') {
+    gameOverEl.classList.add('visible');
+  } else {
+    gameOverEl.classList.remove('visible');
+  }
 }
+
+/* ── keyboard input ── */
+let inputDir = null;
+
+// Map keys to directions
+const KEY_DIR = {
+  ArrowRight: 'right', ArrowLeft: 'left', ArrowUp: 'up', ArrowDown: 'down',
+  d: 'right', D: 'right',
+  a: 'left', A: 'left',
+  w: 'up', W: 'up',
+  s: 'down', S: 'down',
+};
+
+document.addEventListener('keydown', (e) => {
+  // Prevent page scrolling on arrow keys
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+    e.preventDefault();
+  }
+
+  // Restart on Enter/Space during game over
+  if (state.status === 'gameover' && (e.code === 'Enter' || e.code === 'Space')) {
+    state = createGame(seed);
+    inputDir = null;
+    return;
+  }
+
+  const dir = KEY_DIR[e.key];
+  if (dir) {
+    e.preventDefault();
+    inputDir = dir;
+  }
+});
 
 /* ── errors tracking ── */
 const errors = [];
@@ -39,7 +81,7 @@ window.addEventListener('unhandledrejection', e => { e.preventDefault(); errors.
 /* ── test hook ── */
 window.__mazeman = {
   getState() { return state; },
-  setState(s) { state = s; },
+  setState(s) { state = s; inputDir = null; },
   renderer,
   errors,
 };
@@ -52,8 +94,11 @@ function loop(timestamp) {
   const dt = lastTime ? Math.min(t - lastTime, 0.1) : 0;
   lastTime = t;
 
-  /* step the game (input.dir = null for now) */
-  state = step(state, { dir: null }, dt);
+  /* step the game */
+  state = step(state, { dir: inputDir }, dt);
+
+  /* reset input after stepping (nextDir is buffered internally) */
+  // Note: we keep inputDir as-is since step reads both dir and nextDir
 
   /* sync renderer (errors caught by window error handler) */
   try { renderer.sync(state, t); } catch (e) {
