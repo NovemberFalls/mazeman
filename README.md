@@ -96,7 +96,7 @@ Mazeman was built in eight steps by [Plexar Framework](https://github.com/Novemb
 |------|---------------|--------|
 | 1 | The maze rules | Finished by Claude after the local models' tries |
 | 2 | The maze generator | Finished by Claude after the local models' tries |
-| 3 | The 1000-seed check | Local model, first try |
+| 3 | The 1000-seed check | Local model, second try |
 | 4 | Movement and pellets | Finished by Claude: movement was rewritten on whole-number positions after Pac-Man kept slipping through walls |
 | 5 | Ghosts | Local model, second try with the reviewer's instructions |
 | 6 | 3D drawing | Local model, second try; Claude corrected one test |
@@ -109,7 +109,7 @@ Changes made by hand after the build, from play-testing:
 - Turns felt unresponsive. Late turns now count, each key press is sent to the game once, and the camera follows more tightly.
 - Pac-Man's mouth now opens up and down and his eyes sit above it — this fix was built by the framework.
 
-The review records for every step are in `qa/`.
+The full record, taken from the framework's logs, is in [showcase/BUILD.md](showcase/BUILD.md): the goal as typed, every step's check, every reviewer verdict including the rejections, and the raw log. The review files for every step are in `qa/`.
 
 ## Known limits
 
